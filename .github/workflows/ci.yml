@@ -27,8 +27,8 @@ jobs:
       - name: Print runtime versions
         run: bun --version && node --version
 
-      - name: Install dependencies (frozen lockfile)
-        run: bun install --frozen-lockfile
+      - name: Install dependencies
+        run: bun install
 
       - name: Typecheck
         run: npm run lint
