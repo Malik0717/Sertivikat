@@ -613,10 +613,11 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     const id = genId('tpl');
     const now = new Date().toISOString();
+    const ownerId = req.user?.id || null;
     db.prepare(
-      `INSERT INTO templates (id, name, category, description, is_system, doc_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 0, ?, ?, ?)`
-    ).run(id, name.slice(0, 120), category, description.slice(0, 400), JSON.stringify(doc), now, now);
+      `INSERT INTO templates (id, name, category, description, is_system, owner_id, doc_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`
+    ).run(id, name.slice(0, 120), category, description.slice(0, 400), ownerId, JSON.stringify(doc), now, now);
 
     res.status(201).json({
       id,
@@ -646,11 +647,12 @@ export function createApp(options: CreateAppOptions = {}) {
       }
       const id = genId('tpl');
       const now = new Date().toISOString();
+      const ownerId = req.user?.id || null;
       const copyName = `${source.name} (Salinan)`.slice(0, 120);
       db.prepare(
-        `INSERT INTO templates (id, name, category, description, is_system, doc_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 0, ?, ?, ?)`
-      ).run(id, copyName, source.category, source.description, source.doc_json, now, now);
+        `INSERT INTO templates (id, name, category, description, is_system, owner_id, doc_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`
+      ).run(id, copyName, source.category, source.description, ownerId, source.doc_json, now, now);
 
       res.status(201).json({
         id,
@@ -667,9 +669,9 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.delete('/api/templates/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const id = String(req.params.id || '');
-    const existing = db.prepare('SELECT is_system FROM templates WHERE id = ?').get(id) as
-      | { is_system: number }
-      | undefined;
+    const existing = db
+      .prepare('SELECT is_system, owner_id FROM templates WHERE id = ?')
+      .get(id) as { is_system: number; owner_id: string | null } | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Template tidak ditemukan.' });
       return;
@@ -678,17 +680,34 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(400).json({ error: 'Template bawaan sistem tidak dapat dihapus.' });
       return;
     }
+    if (
+      existing.owner_id &&
+      req.user?.role !== 'admin' &&
+      existing.owner_id !== req.user?.id
+    ) {
+      res.status(403).json({ error: 'Anda tidak memiliki izin untuk menghapus template ini.' });
+      return;
+    }
     db.prepare('DELETE FROM templates WHERE id = ?').run(id);
     res.json({ deleted: true, id });
   });
 
-  // ================= PROJECTS (AUTH REQUIRED) =================
-  app.get('/api/projects', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
-    const rows = db
-      .prepare(
-        'SELECT id, name, category, template_id, doc_json, created_at, updated_at FROM projects ORDER BY updated_at DESC LIMIT 200'
-      )
-      .all() as Array<{
+  // ================= PROJECTS (AUTH REQUIRED + OWNERSHIP) =================
+  app.get('/api/projects', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const isAdmin = req.user?.role === 'admin';
+    const rows = (
+      isAdmin
+        ? db
+            .prepare(
+              'SELECT id, name, category, template_id, doc_json, created_at, updated_at FROM projects ORDER BY updated_at DESC LIMIT 200'
+            )
+            .all()
+        : db
+            .prepare(
+              'SELECT id, name, category, template_id, doc_json, created_at, updated_at FROM projects WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 200'
+            )
+            .all(req.user?.id || '')
+    ) as Array<{
       id: string;
       name: string;
       category: string;
@@ -712,40 +731,70 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.post('/api/projects', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    const id = req.body?.id ? String(req.body.id).slice(0, 80) : genId('prj');
+    const requestedId = req.body?.id ? String(req.body.id).trim() : '';
+    if (requestedId && !/^[a-zA-Z0-9_-]{3,80}$/.test(requestedId)) {
+      res.status(400).json({ error: 'Format ID proyek tidak valid.' });
+      return;
+    }
+    const id = requestedId || genId('prj');
     const name = String(req.body?.name || 'Proyek Tanpa Judul').trim().slice(0, 120);
     const categoryRaw = String(req.body?.category || 'sertifikat');
     const category = VALID_CATEGORIES.has(categoryRaw) ? categoryRaw : 'sertifikat';
     const templateId = req.body?.templateId ? String(req.body.templateId).slice(0, 80) : null;
     const doc = req.body?.doc;
+    const ownerId = req.user?.id || null;
 
     if (!doc || typeof doc !== 'object') {
       res.status(400).json({ error: 'Struktur dokumen tidak valid.' });
       return;
     }
     const now = new Date().toISOString();
-    const exists = db.prepare('SELECT id, created_at FROM projects WHERE id = ?').get(id) as
-      | { id: string; created_at: string }
-      | undefined;
+    const exists = db
+      .prepare('SELECT id, owner_id, created_at FROM projects WHERE id = ?')
+      .get(id) as { id: string; owner_id: string | null; created_at: string } | undefined;
 
     if (exists) {
+      if (
+        exists.owner_id &&
+        req.user?.role !== 'admin' &&
+        exists.owner_id !== req.user?.id
+      ) {
+        res.status(403).json({ error: 'Anda tidak memiliki izin untuk mengubah proyek ini.' });
+        return;
+      }
       db.prepare(
-        'UPDATE projects SET name = ?, category = ?, template_id = ?, doc_json = ?, updated_at = ? WHERE id = ?'
-      ).run(name, category, templateId, JSON.stringify(doc), now, id);
+        'UPDATE projects SET name = ?, category = ?, template_id = ?, owner_id = COALESCE(owner_id, ?), doc_json = ?, updated_at = ? WHERE id = ?'
+      ).run(name, category, templateId, ownerId, JSON.stringify(doc), now, id);
       res.json({ id, name, category, templateId, doc, createdAt: exists.created_at, updatedAt: now });
       return;
     }
 
     db.prepare(
-      `INSERT INTO projects (id, name, category, template_id, doc_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, name, category, templateId, JSON.stringify(doc), now, now);
+      `INSERT INTO projects (id, name, category, template_id, owner_id, doc_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, name, category, templateId, ownerId, JSON.stringify(doc), now, now);
 
     res.status(201).json({ id, name, category, templateId, doc, createdAt: now, updatedAt: now });
   });
 
   app.delete('/api/projects/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    db.prepare('DELETE FROM projects WHERE id = ?').run(String(req.params.id || ''));
+    const id = String(req.params.id || '');
+    const existing = db.prepare('SELECT owner_id FROM projects WHERE id = ?').get(id) as
+      | { owner_id: string | null }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Proyek tidak ditemukan.' });
+      return;
+    }
+    if (
+      existing.owner_id &&
+      req.user?.role !== 'admin' &&
+      existing.owner_id !== req.user?.id
+    ) {
+      res.status(403).json({ error: 'Anda tidak memiliki izin untuk menghapus proyek ini.' });
+      return;
+    }
+    db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     res.json({ deleted: true });
   });
 
@@ -776,17 +825,67 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(400).json({ error: 'Format tanggal YYYY-MM-DD dan nama wajib diisi.' });
       return;
     }
-    const id = req.body?.id ? String(req.body.id).slice(0, 80) : genId('hol');
+    const requestedId = req.body?.id ? String(req.body.id).trim() : '';
+    if (requestedId && !/^[a-zA-Z0-9_-]{3,80}$/.test(requestedId)) {
+      res.status(400).json({ error: 'Format ID hari libur tidak valid.' });
+      return;
+    }
+    const id = requestedId || genId('hol');
+    const ownerId = req.user?.id || null;
+    const existing = db
+      .prepare('SELECT id, owner_id, is_custom FROM calendar_holidays WHERE id = ?')
+      .get(id) as { id: string; owner_id: string | null; is_custom: number } | undefined;
+
+    if (existing) {
+      if (!existing.is_custom && req.user?.role !== 'admin') {
+        res.status(403).json({ error: 'Hari libur bawaan tidak dapat diubah.' });
+        return;
+      }
+      if (
+        existing.owner_id &&
+        req.user?.role !== 'admin' &&
+        existing.owner_id !== req.user?.id
+      ) {
+        res.status(403).json({ error: 'Anda tidak memiliki izin untuk mengubah catatan ini.' });
+        return;
+      }
+      db.prepare(
+        'UPDATE calendar_holidays SET date = ?, name = ?, type = ?, owner_id = COALESCE(owner_id, ?) WHERE id = ?'
+      ).run(date, name, type, ownerId, id);
+      res.json({ id, date, name, type, isCustom: true });
+      return;
+    }
+
     db.prepare(
-      `INSERT OR REPLACE INTO calendar_holidays (id, date, name, type, is_custom)
-       VALUES (?, ?, ?, ?, 1)`
-    ).run(id, date, name, type);
+      `INSERT INTO calendar_holidays (id, date, name, type, is_custom, owner_id)
+       VALUES (?, ?, ?, ?, 1, ?)`
+    ).run(id, date, name, type, ownerId);
 
     res.status(201).json({ id, date, name, type, isCustom: true });
   });
 
   app.delete('/api/holidays/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    db.prepare('DELETE FROM calendar_holidays WHERE id = ?').run(String(req.params.id || ''));
+    const id = String(req.params.id || '');
+    const existing = db
+      .prepare('SELECT owner_id, is_custom FROM calendar_holidays WHERE id = ?')
+      .get(id) as { owner_id: string | null; is_custom: number } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Catatan hari libur tidak ditemukan.' });
+      return;
+    }
+    if (!existing.is_custom && req.user?.role !== 'admin') {
+      res.status(403).json({ error: 'Hari libur bawaan tidak dapat dihapus.' });
+      return;
+    }
+    if (
+      existing.owner_id &&
+      req.user?.role !== 'admin' &&
+      existing.owner_id !== req.user?.id
+    ) {
+      res.status(403).json({ error: 'Anda tidak memiliki izin untuk menghapus catatan ini.' });
+      return;
+    }
+    db.prepare('DELETE FROM calendar_holidays WHERE id = ?').run(id);
     res.json({ deleted: true });
   });
 
@@ -976,7 +1075,7 @@ export function createApp(options: CreateAppOptions = {}) {
               organization,
               issuedDate,
               projectName,
-              JSON.stringify(raw),
+              '{}',
               now
             );
             inserted = true;

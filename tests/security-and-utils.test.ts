@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { Server } from 'node:http';
 import { getCalendarSlidePlan, getJavanesePasaran } from '../src/lib/calendar';
+import { sanitizeSpreadsheetCell } from '../src/lib/spreadsheetSafety';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cetakstudio-test-'));
 const tempDbPath = path.join(tempDir, 'test.db');
@@ -77,7 +78,7 @@ describe('CetakStudio utilities & security suite', () => {
 
   it('applies SQLite migrations idempotently and produces valid backups', async () => {
     const { backupDatabase, getSchemaVersion, runMigrations } = await import('../server/db');
-    assert.ok(getSchemaVersion() >= 4);
+    assert.ok(getSchemaVersion() >= 5);
     const secondRun = runMigrations();
     assert.equal(secondRun.applied.length, 0);
 
@@ -357,6 +358,31 @@ describe('CetakStudio utilities & security suite', () => {
     assert.equal(verifyBody.certificate.recipientName, 'Fathian Raffasaya');
     assert.equal('extraData' in verifyBody.certificate, false);
     assert.equal(JSON.stringify(verifyBody).includes('INTERNAL-ONLY-DATA'), false);
+
+    // Ensure raw unexpected fields are not persisted in SQLite extra_data_json
+    const { db } = await import('../server/db');
+    const storedCert = db
+      .prepare('SELECT extra_data_json FROM certificates WHERE verify_code = ?')
+      .get(seededVerifyCode) as { extra_data_json: string };
+    assert.equal(storedCert.extra_data_json, '{}');
+  });
+
+  it('neutralizes spreadsheet formula injection and validates resource IDs', async () => {
+    assert.equal(sanitizeSpreadsheetCell('=CMD|"/C calc"!A0'), '\'=CMD|"/C calc"!A0');
+    assert.equal(sanitizeSpreadsheetCell('+123'), "'+123");
+    assert.equal(sanitizeSpreadsheetCell('-SUM(A1:A2)'), "'-SUM(A1:A2)");
+    assert.equal(sanitizeSpreadsheetCell('@HYPERLINK("http://x")'), '\'@HYPERLINK("http://x")');
+    assert.equal(sanitizeSpreadsheetCell('Budi Santoso'), 'Budi Santoso');
+
+    const badId = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ id: '../evil id!', name: 'Test', doc: { spec: {}, elements: [] } }),
+    });
+    assert.equal(badId.status, 400);
   });
 
   it('rejects spoofed image uploads failing magic-byte validation and path traversal attempts', async () => {

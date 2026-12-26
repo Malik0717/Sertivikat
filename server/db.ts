@@ -23,6 +23,16 @@ db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.pragma('busy_timeout = 5000');
 
+for (const dbFile of [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`]) {
+  try {
+    if (fs.existsSync(dbFile)) {
+      fs.chmodSync(dbFile, 0o600);
+    }
+  } catch {
+    // Ignore on filesystems that do not support POSIX chmod
+  }
+}
+
 interface Migration {
   version: number;
   name: string;
@@ -164,6 +174,25 @@ const MIGRATIONS: Migration[] = [
         );
         CREATE INDEX IF NOT EXISTS idx_login_lockouts_last_attempt
           ON login_lockouts(last_attempt_at);
+      `);
+    },
+  },
+  {
+    version: 5,
+    name: 'resource_ownership_columns',
+    up: () => {
+      const addColumnIfMissing = (table: string, column: string, def: string) => {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+        if (!cols.some((c) => c.name === column)) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+        }
+      };
+      addColumnIfMissing('templates', 'owner_id', 'TEXT');
+      addColumnIfMissing('projects', 'owner_id', 'TEXT');
+      addColumnIfMissing('calendar_holidays', 'owner_id', 'TEXT');
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);
+        CREATE INDEX IF NOT EXISTS idx_templates_owner ON templates(owner_id);
       `);
     },
   },

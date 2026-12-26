@@ -14,6 +14,13 @@ if (process.env.NODE_ENV === 'production' && rawSessionSecret.length < 32) {
 const SESSION_SECRET =
   rawSessionSecret.length > 0 ? rawSessionSecret : crypto.randomBytes(32).toString('hex');
 
+const rawAdminPasscode = (process.env.ADMIN_PASSCODE || '').trim();
+if (rawAdminPasscode.length > 0 && rawAdminPasscode.length < 12) {
+  console.warn(
+    '[CetakStudio] Peringatan: ADMIN_PASSCODE disarankan minimal 12 karakter agar tahan brute-force.'
+  );
+}
+
 const ACCESS_TTL_MS = 1000 * 60 * 15; // 15 minutes
 const REFRESH_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 

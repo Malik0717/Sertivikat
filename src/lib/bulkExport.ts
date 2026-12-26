@@ -78,6 +78,8 @@ export function sanitizeFilenamePart(str: string): string {
     .slice(0, 48);
 }
 
+export { sanitizeSpreadsheetCell } from './spreadsheetSafety';
+
 /** Parse CSV or Excel (.xlsx) file into structured headers + rows */
 export async function parseSpreadsheetFile(
   file: File

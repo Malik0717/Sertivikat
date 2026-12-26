@@ -18,6 +18,7 @@ import Papa from 'papaparse';
 import { TableConfig } from '../types/studio';
 import { DOCUMENT_FONTS } from '../data/presets';
 import { renderTableDataUrl } from '../lib/canvasRenderer';
+import { sanitizeSpreadsheetCell } from '../lib/spreadsheetSafety';
 
 interface ExcelSheetItem {
   id: string;
@@ -530,15 +531,6 @@ export const ExcelTableModal: React.FC<ExcelTableModalProps> = ({
     } catch {
       flash('Gagal membaca file CSV / Excel. Pastikan format file valid.');
     }
-  };
-
-  // Neutralize spreadsheet formula injection by keeping cells as explicit text strings
-  const sanitizeSpreadsheetCell = (val: unknown): string => {
-    const str = String(val ?? '');
-    if (str.length > 0 && /^[=+\-@\t\r]/.test(str)) {
-      return `'${str}`;
-    }
-    return str;
   };
 
   // --- Export active sheet to XLSX ---

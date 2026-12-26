@@ -16,11 +16,16 @@ jobs:
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Print runtime versions
+        run: bun --version && node --version
 
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
