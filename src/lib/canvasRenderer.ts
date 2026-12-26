@@ -701,6 +701,32 @@ function wrapLines(
   return lines;
 }
 
+/** Return normalized positive column width weights (sum === count) for both grid and columns modes */
+export function getNormalizedTableColWeights(cfg: TableConfig): number[] {
+  const count =
+    cfg.mode === 'columns'
+      ? Math.max(1, (cfg.columnTitles && cfg.columnTitles.length > 0 ? cfg.columnTitles.length : cfg.headers?.length) || 3)
+      : Math.max(1, cfg.headers?.length || 3);
+  const raw = Array.from({ length: count }, (_, i) => {
+    const wt = cfg.colWidths?.[i];
+    return typeof wt === 'number' && Number.isFinite(wt) && wt > 0 ? wt : 1;
+  });
+  const sum = raw.reduce((acc, v) => acc + v, 0) || count;
+  return raw.map((v) => (v / sum) * count);
+}
+
+/** Return normalized positive row height weights (sum === totalRows, including header row when shown) */
+export function getNormalizedTableRowWeights(cfg: TableConfig): number[] {
+  const showHeader = cfg.showHeader !== false;
+  const totalRows = (showHeader ? 1 : 0) + Math.max(1, cfg.rows?.length || 0);
+  const raw = Array.from({ length: totalRows }, (_, i) => {
+    const wt = cfg.rowHeights?.[i];
+    return typeof wt === 'number' && Number.isFinite(wt) && wt > 0 ? wt : 1;
+  });
+  const sum = raw.reduce((acc, v) => acc + v, 0) || totalRows;
+  return raw.map((v) => (v / sum) * totalRows);
+}
+
 export function drawTableOnContext(
   ctx: CanvasRenderingContext2D,
   cfg: TableConfig,
@@ -719,23 +745,31 @@ export function drawTableOnContext(
   const stripedBg = cfg.stripedBgColor || '#F3EFE8';
   const align = cfg.textAlign || 'left';
   // Scale font proportionally to canvas pixel height relative to reference ~100px
-  const refScale = Math.max(0.55, Math.min(2.4, Math.min(w, h * 2.2) / 280));
-  const fs = Math.max(7, (cfg.fontSize || 10) * refScale);
+  const refScale = Math.max(0.45, Math.min(2.4, Math.min(w, h * 2.2) / 280));
+  const fs = Math.max(5.5, (cfg.fontSize || 10) * refScale);
 
   if (cfg.mode === 'columns') {
     const titles = cfg.columnTitles && cfg.columnTitles.length > 0 ? cfg.columnTitles : cfg.headers;
     const bodies = cfg.columnBodies && cfg.columnBodies.length > 0 ? cfg.columnBodies : [];
-    const colCount = Math.max(1, Math.min(6, titles.length || 3));
-    const gap = Math.max(4, (cfg.gapMm ?? 4) * (w / 180));
-    const cardW = (w - gap * (colCount - 1)) / colCount;
-    const r = Math.max(0, (cfg.borderRadiusMm ?? 1.5) * (w / 180));
-    const barH = Math.max(4, Math.min(h * 0.14, fs * 0.9));
-    const padX = Math.max(6, cardW * 0.08);
-    const padY = Math.max(6, h * 0.08);
+    const colCount = Math.max(1, titles.length || 3);
+    const maxGap = Math.max(1, (w * 0.25) / Math.max(1, colCount));
+    const gap = colCount <= 1 ? 0 : Math.min(maxGap, Math.max(2, (cfg.gapMm ?? 4) * (w / 180)));
+    const availW = Math.max(colCount * 4, w - gap * (colCount - 1));
+    const colWeights = getNormalizedTableColWeights(cfg);
+    const colTotalWeight = colWeights.reduce((acc, v) => acc + v, 0) || colCount;
     const accent = cfg.columnAccent || headerBg;
 
+    let cursorX = x;
     for (let c = 0; c < colCount; c++) {
-      const cx = x + c * (cardW + gap);
+      const cardW = Math.max(4, (colWeights[c] / colTotalWeight) * availW);
+      const cx = cursorX;
+      cursorX += cardW + gap;
+      const r = Math.min(cardW * 0.2, Math.max(0, (cfg.borderRadiusMm ?? 1.5) * (w / 180)));
+      const barH = Math.max(3, Math.min(h * 0.14, fs * 0.9));
+      const padX = Math.max(3, Math.min(12, cardW * 0.08));
+      const padY = Math.max(4, h * 0.08);
+      const colFs = Math.max(4.5, Math.min(fs, cardW * 0.24));
+
       // Card background & border
       ctx.beginPath();
       ctx.roundRect(cx, y, cardW, h, r);
@@ -743,7 +777,7 @@ export function drawTableOnContext(
       ctx.fill();
       if (borderCol && borderCol !== 'transparent') {
         ctx.strokeStyle = borderCol;
-        ctx.lineWidth = Math.max(0.8, w / 520);
+        ctx.lineWidth = Math.max(0.6, w / 520);
         ctx.stroke();
       }
       // Top accent strip
@@ -757,32 +791,32 @@ export function drawTableOnContext(
       // Column title
       const titleText = titles[c] ?? `Kolom ${c + 1}`;
       ctx.fillStyle = headerBg;
-      ctx.font = `700 ${fs * 1.08}px ${baseFontFamily}`;
+      ctx.font = `700 ${colFs * 1.08}px ${baseFontFamily}`;
       ctx.textBaseline = 'top';
       ctx.textAlign = align;
       const tx = align === 'center' ? cx + cardW / 2 : align === 'right' ? cx + cardW - padX : cx + padX;
-      const titleLines = wrapLines(ctx, titleText, Math.max(10, cardW - padX * 2));
+      const titleLines = wrapLines(ctx, titleText, Math.max(6, cardW - padX * 2));
       let curY = y + barH + padY;
       for (const ln of titleLines.slice(0, 2)) {
         ctx.fillText(ln, tx, curY);
-        curY += fs * 1.32;
+        curY += colFs * 1.32;
       }
 
       // Thin divider under title
       ctx.fillStyle = borderCol;
-      ctx.fillRect(cx + padX, curY + fs * 0.1, Math.max(10, cardW - padX * 2), Math.max(0.6, w / 700));
-      curY += fs * 0.55;
+      ctx.fillRect(cx + padX, curY + colFs * 0.1, Math.max(4, cardW - padX * 2), Math.max(0.6, w / 700));
+      curY += colFs * 0.55;
 
       // Body copy
       const bodyStr = bodies[c] ?? '';
       if (bodyStr) {
         ctx.fillStyle = bodyText;
-        ctx.font = `400 ${fs * 0.88}px ${baseFontFamily}`;
-        const bodyLines = wrapLines(ctx, bodyStr, Math.max(10, cardW - padX * 2));
+        ctx.font = `400 ${colFs * 0.88}px ${baseFontFamily}`;
+        const bodyLines = wrapLines(ctx, bodyStr, Math.max(6, cardW - padX * 2));
         for (const ln of bodyLines) {
-          if (curY + fs * 1.15 > y + h - padY * 0.5) break;
+          if (curY + colFs * 1.15 > y + h - padY * 0.5) break;
           ctx.fillText(ln, tx, curY);
-          curY += fs * 1.28;
+          curY += colFs * 1.28;
         }
       }
       ctx.restore();
@@ -791,16 +825,42 @@ export function drawTableOnContext(
     return;
   }
 
-  // GRID TABLE MODE
+  // GRID TABLE MODE (unlimited columns & rows + custom colWidths & rowHeights)
   const headers = cfg.headers && cfg.headers.length > 0 ? cfg.headers : ['Kolom 1', 'Kolom 2', 'Kolom 3'];
   const rows = cfg.rows || [];
   const showHeader = cfg.showHeader !== false;
-  const colCount = headers.length;
+  const colCount = Math.max(1, headers.length);
   const totalRows = (showHeader ? 1 : 0) + Math.max(1, rows.length);
-  const colW = w / colCount;
-  const rowH = h / totalRows;
-  const lw = Math.max(0.7, Math.min(2, w / 520));
-  const padX = Math.max(5, colW * 0.08);
+
+  // Proportional column width weights
+  const colWeights = getNormalizedTableColWeights(cfg);
+  const totalColWeight = colWeights.reduce((acc, v) => acc + v, 0) || colCount;
+  const colXs: number[] = [];
+  const colWs: number[] = [];
+  let accX = x;
+  for (let c = 0; c < colCount; c++) {
+    const cw = (colWeights[c] / totalColWeight) * w;
+    colXs.push(accX);
+    colWs.push(cw);
+    accX += cw;
+  }
+
+  // Proportional row height weights
+  const rowWeights = getNormalizedTableRowWeights(cfg);
+  const totalRowWeight = rowWeights.reduce((acc, v) => acc + v, 0) || totalRows;
+  const rowYs: number[] = [];
+  const rowHs: number[] = [];
+  let accY = y;
+  for (let r = 0; r < totalRows; r++) {
+    const rh = (rowWeights[r] / totalRowWeight) * h;
+    rowYs.push(accY);
+    rowHs.push(rh);
+    accY += rh;
+  }
+
+  const lw = Math.max(0.5, Math.min(2, w / 520));
+  const avgColW = w / colCount;
+  const fontCapByWidth = Math.max(4.2, avgColW * 0.28);
 
   // Outer clip & background
   ctx.fillStyle = bodyBg;
@@ -808,53 +868,62 @@ export function drawTableOnContext(
 
   let rowIdxOffset = 0;
   if (showHeader) {
+    const hdrY = rowYs[0];
+    const hdrH = rowHs[0];
     ctx.fillStyle = headerBg;
-    ctx.fillRect(x, y, w, rowH);
+    ctx.fillRect(x, hdrY, w, hdrH);
     ctx.fillStyle = headerText;
-    ctx.font = `700 ${Math.min(fs * 0.96, rowH * 0.42)}px ${baseFontFamily}`;
+    const hdrFs = Math.max(4.2, Math.min(fs * 0.96, hdrH * 0.46, fontCapByWidth * 1.15));
+    ctx.font = `700 ${hdrFs}px ${baseFontFamily}`;
     ctx.textBaseline = 'middle';
     ctx.textAlign = align;
     for (let c = 0; c < colCount; c++) {
-      const cellX = x + c * colW;
-      const tx = align === 'center' ? cellX + colW / 2 : align === 'right' ? cellX + colW - padX : cellX + padX;
+      const cellX = colXs[c];
+      const cellW = colWs[c];
+      const padX = Math.max(2, Math.min(8, cellW * 0.08));
+      const tx = align === 'center' ? cellX + cellW / 2 : align === 'right' ? cellX + cellW - padX : cellX + padX;
       ctx.save();
       ctx.beginPath();
-      ctx.rect(cellX + 2, y, Math.max(4, colW - 4), rowH);
+      ctx.rect(cellX + 1, hdrY, Math.max(2, cellW - 2), hdrH);
       ctx.clip();
-      ctx.fillText(headers[c] ?? '', tx, y + rowH / 2);
+      ctx.fillText(headers[c] ?? '', tx, hdrY + hdrH / 2);
       ctx.restore();
     }
     rowIdxOffset = 1;
   }
 
-  const bodyFs = Math.min(fs * 0.88, rowH * 0.38);
-  ctx.font = `400 ${bodyFs}px ${baseFontFamily}`;
   ctx.textBaseline = 'middle';
   ctx.textAlign = align;
 
   for (let r = 0; r < rows.length; r++) {
-    const ry = y + (r + rowIdxOffset) * rowH;
+    const ry = rowYs[r + rowIdxOffset];
+    const rh = rowHs[r + rowIdxOffset];
+    const bodyFs = Math.max(4, Math.min(fs * 0.88, rh * 0.44, fontCapByWidth));
+    ctx.font = `400 ${bodyFs}px ${baseFontFamily}`;
     if (r % 2 === 1 && stripedBg && stripedBg !== 'transparent') {
       ctx.fillStyle = stripedBg;
-      ctx.fillRect(x, ry, w, rowH);
+      ctx.fillRect(x, ry, w, rh);
     }
     ctx.fillStyle = bodyText;
     for (let c = 0; c < colCount; c++) {
-      const cellX = x + c * colW;
+      const cellX = colXs[c];
+      const cellW = colWs[c];
+      const padX = Math.max(2, Math.min(8, cellW * 0.08));
       const val = rows[r]?.[c] ?? '';
-      const tx = align === 'center' ? cellX + colW / 2 : align === 'right' ? cellX + colW - padX : cellX + padX;
+      const tx = align === 'center' ? cellX + cellW / 2 : align === 'right' ? cellX + cellW - padX : cellX + padX;
       ctx.save();
       ctx.beginPath();
-      ctx.rect(cellX + 2, ry, Math.max(4, colW - 4), rowH);
+      ctx.rect(cellX + 1, ry, Math.max(2, cellW - 2), rh);
       ctx.clip();
-      const lines = wrapLines(ctx, val, Math.max(8, colW - padX * 2));
+      const lines = wrapLines(ctx, String(val), Math.max(4, cellW - padX * 2));
       if (lines.length <= 1) {
-        ctx.fillText(lines[0] || '', tx, ry + rowH / 2);
+        ctx.fillText(lines[0] || '', tx, ry + rh / 2);
       } else {
         const lineH = bodyFs * 1.18;
-        const startY = ry + rowH / 2 - ((Math.min(lines.length, 2) - 1) * lineH) / 2;
-        ctx.fillText(lines[0], tx, startY);
-        ctx.fillText(lines[1], tx, startY + lineH);
+        const maxLines = Math.max(1, Math.floor((rh - 2) / lineH));
+        const shown = lines.slice(0, Math.min(maxLines, 4));
+        const startY = ry + rh / 2 - ((shown.length - 1) * lineH) / 2;
+        shown.forEach((ln, li) => ctx.fillText(ln, tx, startY + li * lineH));
       }
       ctx.restore();
     }
@@ -864,20 +933,28 @@ export function drawTableOnContext(
   if (borderCol && borderCol !== 'transparent') {
     ctx.strokeStyle = borderCol;
     ctx.lineWidth = lw;
-    for (let r = 0; r <= totalRows; r++) {
-      const ry = y + r * rowH;
+    for (let r = 0; r < totalRows; r++) {
+      const ry = rowYs[r];
       ctx.beginPath();
       ctx.moveTo(x, ry);
       ctx.lineTo(x + w, ry);
       ctx.stroke();
     }
-    for (let c = 0; c <= colCount; c++) {
-      const cx = x + c * colW;
+    ctx.beginPath();
+    ctx.moveTo(x, y + h);
+    ctx.lineTo(x + w, y + h);
+    ctx.stroke();
+    for (let c = 0; c < colCount; c++) {
+      const cx = colXs[c];
       ctx.beginPath();
       ctx.moveTo(cx, y);
       ctx.lineTo(cx, y + h);
       ctx.stroke();
     }
+    ctx.beginPath();
+    ctx.moveTo(x + w, y);
+    ctx.lineTo(x + w, y + h);
+    ctx.stroke();
   }
 
   ctx.restore();
@@ -888,10 +965,15 @@ export function renderTableDataUrl(
   widthPx: number,
   heightPx: number
 ): string {
-  const scale = 2;
+  const colCount =
+    cfg.mode === 'columns'
+      ? Math.max(1, (cfg.columnTitles?.length || cfg.headers?.length || 3))
+      : Math.max(1, cfg.headers?.length || 3);
+  const rowCount = cfg.mode === 'columns' ? 3 : Math.max(1, (cfg.rows?.length || 1) + (cfg.showHeader !== false ? 1 : 0));
+  const scale = colCount > 10 || rowCount > 18 ? 2.5 : 2;
   const c = document.createElement('canvas');
-  c.width = Math.max(80, Math.round(widthPx * scale));
-  c.height = Math.max(40, Math.round(heightPx * scale));
+  c.width = Math.min(4096, Math.max(120, Math.round(widthPx * scale)));
+  c.height = Math.min(4096, Math.max(60, Math.round(heightPx * scale)));
   const ctx = c.getContext('2d');
   if (!ctx) return '';
   drawTableOnContext(ctx, cfg, 0, 0, c.width, c.height);

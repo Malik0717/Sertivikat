@@ -1,6 +1,6 @@
 {
   "name": "CetakStudio",
-  "description": "Studio desain dan cetak massal profesional untuk sertifikat, flyer, banner, dan kalender Indonesia siap web dan APK Android.",
+  "description": "Studio desain dan cetak massal profesional untuk sertifikat, flyer, banner, dan kalender Indonesia siap web dan APK Android (100% lokal & offline-friendly).",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

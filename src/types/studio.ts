@@ -90,6 +90,12 @@ export interface TableConfig {
   showHeader?: boolean;
   gapMm?: number;
   borderRadiusMm?: number;
+  /** Optional relative column widths (ratio weights) for grid and columns modes */
+  colWidths?: number[];
+  /** Optional relative row heights (ratio weights) for grid mode (includes header row if shown) */
+  rowHeights?: number[];
+  /** Optional custom sheet/table title */
+  sheetName?: string;
 }
 
 export interface StudioElement {
@@ -106,7 +112,6 @@ export interface StudioElement {
   opacity: number;
   visible: boolean;
   locked: boolean;
-
   // Text properties
   text?: string;
   variableKey?: string;
@@ -122,7 +127,6 @@ export interface StudioElement {
   color?: string;
   autoShrink?: boolean;
   minFontSize?: number;
-
   // Shape / frame / border properties
   fill?: string;
   stroke?: string;
@@ -130,23 +134,19 @@ export interface StudioElement {
   borderRadius?: number;
   frameStyle?: FrameStyle;
   shapeKind?: ShapeKind;
-
   // Image / signature properties
   src?: string;
+  originalSrc?: string;
   fit?: 'cover' | 'contain';
-
   // QR code properties
   qrValue?: string;
   qrColor?: string;
   qrBgColor?: string;
   qrCaption?: string;
-
   // Shadow
   shadow?: ElementShadow;
-
   // Calendar grid configuration
   calendarConfig?: CalendarConfig;
-
   // Table & Multi-Column Card configuration
   tableConfig?: TableConfig;
 }

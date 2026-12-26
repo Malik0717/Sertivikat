@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUpDown,
   ChevronLeft,
@@ -6,6 +6,7 @@ import {
   Copy,
   Grid3x3,
   LayoutGrid,
+  Loader2,
   Search,
   SlidersHorizontal,
   Square,
@@ -14,18 +15,22 @@ import { DocCategory, HolidayRecord, TemplateRecord } from '../types/studio';
 import { CATEGORY_LABELS } from '../data/presets';
 import { ARTWORK_STYLE_LABELS } from '../lib/artworkLibrary';
 import { getCalendarSlidePlan } from '../lib/calendar';
+import { studioApi } from '../lib/api';
 import { TemplateCanvasPreview } from './TemplateCanvasPreview';
 
 interface TemplateGalleryViewProps {
-  templates: TemplateRecord[];
+  templates?: TemplateRecord[];
   holidays: HolidayRecord[];
+  refreshKey?: number;
   onUseTemplate: (tpl: TemplateRecord) => void;
   onDuplicateTemplate: (tpl: TemplateRecord) => void;
 }
 
+const PAGE_SIZE = 30;
+
 export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
-  templates,
   holidays,
+  refreshKey = 0,
   onUseTemplate,
   onDuplicateTemplate,
 }) => {
@@ -33,51 +38,87 @@ export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
   const [styleFilter, setStyleFilter] = useState<string>('all');
   const [presetFilter, setPresetFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortBy, setSortBy] = useState<'curated' | 'name-asc' | 'name-desc'>('curated');
   const [columns, setColumns] = useState<3 | 2 | 1>(3);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [visibleCount, setVisibleCount] = useState(30);
   const [cardSlides, setCardSlides] = useState<Record<string, number>>({});
 
-  const counts = useMemo(
-    () => ({
-      all: templates.length,
-      sertifikat: templates.filter((t) => t.category === 'sertifikat').length,
-      flyer: templates.filter((t) => t.category === 'flyer').length,
-      banner: templates.filter((t) => t.category === 'banner').length,
-      kalender: templates.filter((t) => t.category === 'kalender').length,
-    }),
-    [templates]
-  );
+  const [items, setItems] = useState<TemplateRecord[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [counts, setCounts] = useState<Record<'all' | DocCategory, number>>({
+    all: 0,
+    sertifikat: 0,
+    flyer: 0,
+    banner: 0,
+    kalender: 0,
+  });
+  const [presets, setPresets] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
 
-  const categoryTemplates = useMemo(
-    () => (category === 'all' ? templates : templates.filter((t) => t.category === category)),
-    [templates, category]
-  );
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 200);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
-  const presets = useMemo(
-    () => Array.from(new Set(categoryTemplates.map((t) => t.doc.spec.presetName))).sort(),
-    [categoryTemplates]
-  );
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    studioApi
+      .listTemplatesPage({
+        category,
+        q: debouncedSearch,
+        style: styleFilter,
+        preset: presetFilter,
+        sort: sortBy,
+        limit: PAGE_SIZE,
+        offset: 0,
+      })
+      .then((page) => {
+        if (!active) return;
+        setItems(page.items);
+        setTotal(page.total);
+        setHasMore(page.hasMore);
+        setCounts(page.counts);
+        setPresets(page.presets);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [category, debouncedSearch, styleFilter, presetFilter, sortBy, refreshKey]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const list = categoryTemplates.filter((t) => {
-      if (styleFilter !== 'all' && !t.description.includes(styleFilter)) return false;
-      if (presetFilter !== 'all' && t.doc.spec.presetName !== presetFilter) return false;
-      if (!q) return true;
-      return (
-        t.name.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        t.doc.spec.presetName.toLowerCase().includes(q)
-      );
-    });
-    if (sortBy === 'name-asc') return [...list].sort((a, b) => a.name.localeCompare(b.name));
-    if (sortBy === 'name-desc') return [...list].sort((a, b) => b.name.localeCompare(a.name));
-    return list;
-  }, [categoryTemplates, styleFilter, presetFilter, search, sortBy]);
-
-  const shown = filtered.slice(0, visibleCount);
+  const handleLoadMore = async (count = PAGE_SIZE) => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await studioApi.listTemplatesPage({
+        category,
+        q: debouncedSearch,
+        style: styleFilter,
+        preset: presetFilter,
+        sort: sortBy,
+        limit: count,
+        offset: items.length,
+      });
+      setItems((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const next = [...prev];
+        for (const t of page.items) {
+          if (!seen.has(t.id)) next.push(t);
+        }
+        return next;
+      });
+      setTotal(page.total);
+      setHasMore(page.hasMore);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const gridClass =
     columns === 3
@@ -89,7 +130,7 @@ export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
   return (
     <div className="flex-1 overflow-auto studio-scroll bg-[#FAF8F4]">
       <div className="max-w-[1440px] mx-auto px-4 md:px-6 py-5 space-y-4">
-        {/* Search & Headline Row (Editorial Print palette, zero overlap) */}
+        {/* Search & Headline Row */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <div className="relative w-full sm:w-64 lg:w-72 shrink-0">
@@ -100,21 +141,17 @@ export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
               <input
                 type="search"
                 value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setVisibleCount(30);
-                }}
+                onChange={(e) => setSearch(e.target.value)}
                 placeholder="Cari gaya, warna, tema..."
                 className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-[#D8D2C7] text-[#1B1B18] focus:outline-none focus:border-[#1F4E46]"
               />
             </div>
             <h1 className="hidden sm:block text-lg lg:text-xl font-bold tracking-tight text-[#1B1B18] truncate tabular-nums">
-              {filtered.length} Template {category === 'all' ? 'Siap Cetak' : CATEGORY_LABELS[category]}.
+              {total} Template {category === 'all' ? 'Siap Cetak' : CATEGORY_LABELS[category]}.
             </h1>
           </div>
 
           <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2 sm:gap-3 shrink-0">
-            {/* Grid Density Icons */}
             <div className="flex items-center gap-1 border border-[#D8D2C7] bg-white p-0.5 shrink-0">
               <button
                 onClick={() => setColumns(3)}
@@ -174,7 +211,6 @@ export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
               onClick={() => {
                 setCategory(cat);
                 setPresetFilter('all');
-                setVisibleCount(30);
               }}
               className={`px-3.5 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 category === cat
@@ -187,7 +223,7 @@ export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
           ))}
         </div>
 
-        {/* Filter Bar (Style & Size) */}
+        {/* Filter Bar */}
         {filterOpen && (
           <div className="p-3.5 bg-[#F3EFE8] border border-[#D8D2C7] flex flex-wrap items-center gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -205,10 +241,7 @@ export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
               {Object.values(ARTWORK_STYLE_LABELS).map((label) => (
                 <button
                   key={label}
-                  onClick={() => {
-                    setStyleFilter(label);
-                    setVisibleCount(30);
-                  }}
+                  onClick={() => setStyleFilter(label)}
                   className={`px-2.5 py-1 text-[11px] border ${
                     styleFilter === label
                       ? 'bg-[#1F4E46] text-[#FAF8F4] border-[#1F4E46]'
@@ -225,10 +258,7 @@ export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
                 <span className="text-[11px] font-semibold text-[#5C5A54]">Ukuran:</span>
                 <select
                   value={presetFilter}
-                  onChange={(e) => {
-                    setPresetFilter(e.target.value);
-                    setVisibleCount(30);
-                  }}
+                  onChange={(e) => setPresetFilter(e.target.value)}
                   className="px-2.5 py-1 text-xs bg-white border border-[#D8D2C7]"
                 >
                   <option value="all">Semua Ukuran</option>
@@ -243,168 +273,176 @@ export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
           </div>
         )}
 
-        {/* Visual Multi-Column Gallery Grid */}
-        <div className={`grid ${gridClass}`}>
-          {shown.map((tpl) => {
-            const { spec, elements, doubleSided, backElements, slides } = tpl.doc;
-            const aspectRatio = `${spec.widthMm} / ${spec.heightMm}`;
-            const hasBack = Boolean(doubleSided && backElements && backElements.length > 0);
-            const flyerSlideCount = slides && slides.length > 1 ? slides.length : 0;
-            const activeSlideIdx = flyerSlideCount
-              ? Math.min(cardSlides[tpl.id] || 0, flyerSlideCount - 1)
-              : 0;
-            const previewDoc =
-              flyerSlideCount && slides
-                ? {
-                    ...tpl.doc,
-                    spec: {
-                      ...spec,
-                      backgroundColor: slides[activeSlideIdx].backgroundColor || spec.backgroundColor,
-                    },
-                    elements: slides[activeSlideIdx].elements,
-                  }
-                : tpl.doc;
-            const calEl =
-              elements.find((e) => e.type === 'calendar' && e.calendarConfig) ||
-              (backElements || []).find((e) => e.type === 'calendar' && e.calendarConfig);
-            const calSlideCount = calEl?.calendarConfig
-              ? getCalendarSlidePlan(calEl.calendarConfig.variant).length
-              : 0;
-            const thumbWidth = columns === 1 ? 720 : columns === 2 ? 480 : 340;
+        {/* Gallery Grid */}
+        {loading ? (
+          <div className="py-20 flex flex-col items-center justify-center gap-2 text-xs text-[#5C5A54]">
+            <Loader2 className="w-5 h-5 animate-spin text-[#1F4E46]" />
+            Memuat template halaman pertama...
+          </div>
+        ) : (
+          <div className={`grid ${gridClass}`}>
+            {items.map((tpl) => {
+              const { spec, elements, doubleSided, backElements, slides } = tpl.doc;
+              const aspectRatio = `${spec.widthMm} / ${spec.heightMm}`;
+              const hasBack = Boolean(doubleSided && backElements && backElements.length > 0);
+              const flyerSlideCount = slides && slides.length > 1 ? slides.length : 0;
+              const activeSlideIdx = flyerSlideCount
+                ? Math.min(cardSlides[tpl.id] || 0, flyerSlideCount - 1)
+                : 0;
+              const previewDoc =
+                flyerSlideCount && slides
+                  ? {
+                      ...tpl.doc,
+                      spec: {
+                        ...spec,
+                        backgroundColor: slides[activeSlideIdx].backgroundColor || spec.backgroundColor,
+                      },
+                      elements: slides[activeSlideIdx].elements,
+                    }
+                  : tpl.doc;
+              const calEl =
+                elements.find((e) => e.type === 'calendar' && e.calendarConfig) ||
+                (backElements || []).find((e) => e.type === 'calendar' && e.calendarConfig);
+              const calSlideCount = calEl?.calendarConfig
+                ? getCalendarSlidePlan(calEl.calendarConfig.variant).length
+                : 0;
+              const thumbWidth = columns === 1 ? 720 : columns === 2 ? 480 : 340;
 
-            return (
-              <div
-                key={tpl.id}
-                className="group border border-[#D8D2C7] bg-white hover:border-[#1F4E46] transition-colors flex flex-col overflow-hidden"
-              >
+              return (
                 <div
-                  className="block w-full relative overflow-hidden"
-                  style={{
-                    aspectRatio,
-                    backgroundColor: previewDoc.spec.backgroundColor || '#FAF8F4',
-                  }}
+                  key={tpl.id}
+                  className="group border border-[#D8D2C7] bg-white hover:border-[#1F4E46] transition-colors flex flex-col overflow-hidden"
                 >
-                  <button
-                    onClick={() => onUseTemplate(tpl)}
-                    className="block w-full h-full text-left relative"
+                  <div
+                    className="block w-full relative overflow-hidden"
+                    style={{
+                      aspectRatio,
+                      backgroundColor: previewDoc.spec.backgroundColor || '#FAF8F4',
+                    }}
                   >
-                    <TemplateCanvasPreview
-                      cacheKey={`${tpl.id}|${tpl.updatedAt}|s${activeSlideIdx}`}
-                      doc={previewDoc}
-                      side="front"
-                      holidays={holidays}
-                      maxWidthPx={thumbWidth}
-                      alt={tpl.name}
-                    />
-
-                    {/* Subtle hover CTA overlay */}
-                    <div className="absolute inset-0 bg-[#1B1B18]/0 group-hover:bg-[#1B1B18]/24 transition-colors flex items-center justify-center z-20">
-                      <span className="opacity-0 group-hover:opacity-100 transition-opacity px-3 py-1.5 text-xs font-semibold bg-[#1F4E46] text-[#FAF8F4] shadow">
-                        Pakai Template
-                      </span>
-                    </div>
-                  </button>
-
-                  {(hasBack || calSlideCount > 1 || flyerSlideCount > 1) && (
-                    <div className="absolute top-1.5 right-1.5 z-30 flex items-center gap-1 pointer-events-none">
-                      {flyerSlideCount > 1 && (
-                        <span className="px-1.5 py-0.5 text-[9px] font-mono font-semibold bg-[#1B1B18]/88 text-[#FAF8F4] border border-[#FAF8F4]/25">
-                          {activeSlideIdx + 1}/{flyerSlideCount} Slide
+                    <button
+                      onClick={() => onUseTemplate(tpl)}
+                      className="block w-full h-full text-left relative"
+                    >
+                      <TemplateCanvasPreview
+                        cacheKey={`${tpl.id}|${tpl.updatedAt}|s${activeSlideIdx}`}
+                        doc={previewDoc}
+                        side="front"
+                        holidays={holidays}
+                        maxWidthPx={thumbWidth}
+                        alt={tpl.name}
+                      />
+                      <div className="absolute inset-0 bg-[#1B1B18]/0 group-hover:bg-[#1B1B18]/24 transition-colors flex items-center justify-center z-20">
+                        <span className="opacity-0 group-hover:opacity-100 transition-opacity px-3 py-1.5 text-xs font-semibold bg-[#1F4E46] text-[#FAF8F4] shadow">
+                          Pakai Template
                         </span>
-                      )}
-                      {calSlideCount > 1 && (
-                        <span className="px-1.5 py-0.5 text-[9px] font-mono font-semibold bg-[#B84A39] text-[#FAF8F4] border border-[#FAF8F4]/30">
-                          {calSlideCount} Hal.
-                        </span>
-                      )}
-                      {hasBack && flyerSlideCount <= 1 && (
-                        <span className="px-1.5 py-0.5 text-[9px] font-mono font-semibold bg-[#1F4E46] text-[#FAF8F4] border border-[#FAF8F4]/30">
-                          2 Sisi
-                        </span>
-                      )}
-                    </div>
-                  )}
+                      </div>
+                    </button>
 
-                  {flyerSlideCount > 1 && (
-                    <div className="absolute bottom-1.5 left-1.5 right-1.5 z-30 flex items-center justify-between opacity-95 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity pointer-events-none">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCardSlides((prev) => ({
-                            ...prev,
-                            [tpl.id]: (activeSlideIdx - 1 + flyerSlideCount) % flyerSlideCount,
-                          }));
-                        }}
-                        className="pointer-events-auto p-1 bg-[#FAF8F4]/95 border border-[#D8D2C7] text-[#1B1B18] hover:border-[#1F4E46] hover:bg-white shadow-sm"
-                        title="Slide sebelumnya"
-                        aria-label="Slide sebelumnya"
-                      >
-                        <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCardSlides((prev) => ({
-                            ...prev,
-                            [tpl.id]: (activeSlideIdx + 1) % flyerSlideCount,
-                          }));
-                        }}
-                        className="pointer-events-auto p-1 bg-[#FAF8F4]/95 border border-[#D8D2C7] text-[#1B1B18] hover:border-[#1F4E46] hover:bg-white shadow-sm"
-                        title="Slide berikutnya"
-                        aria-label="Slide berikutnya"
-                      >
-                        <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.75} />
-                      </button>
-                    </div>
-                  )}
-                </div>
+                    {(hasBack || calSlideCount > 1 || flyerSlideCount > 1) && (
+                      <div className="absolute top-1.5 right-1.5 z-30 flex items-center gap-1 pointer-events-none">
+                        {flyerSlideCount > 1 && (
+                          <span className="px-1.5 py-0.5 text-[9px] font-mono font-semibold bg-[#1B1B18]/88 text-[#FAF8F4] border border-[#FAF8F4]/25">
+                            {activeSlideIdx + 1}/{flyerSlideCount} Slide
+                          </span>
+                        )}
+                        {calSlideCount > 1 && (
+                          <span className="px-1.5 py-0.5 text-[9px] font-mono font-semibold bg-[#B84A39] text-[#FAF8F4] border border-[#FAF8F4]/30">
+                            {calSlideCount} Hal.
+                          </span>
+                        )}
+                        {hasBack && flyerSlideCount <= 1 && (
+                          <span className="px-1.5 py-0.5 text-[9px] font-mono font-semibold bg-[#1F4E46] text-[#FAF8F4] border border-[#FAF8F4]/30">
+                            2 Sisi
+                          </span>
+                        )}
+                      </div>
+                    )}
 
-                <div className="px-2.5 py-2 border-t border-[#ECE7DD] flex items-center justify-between gap-2 bg-white">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold text-[#1B1B18] truncate">
-                      {tpl.name}
-                    </p>
-                    <p className="text-[10px] text-[#5C5A54] font-mono truncate">
-                      {spec.presetName}
-                      {flyerSlideCount > 1 ? ` · ${flyerSlideCount} Slide` : ''}
-                      {calSlideCount > 1 ? ` · ${calSlideCount} Lembar Jan–Des` : calSlideCount === 1 ? ' · Jan–Des' : ''}
-                      {hasBack && flyerSlideCount <= 1 ? ' · Bolak-Balik' : ''}
-                    </p>
+                    {flyerSlideCount > 1 && (
+                      <div className="absolute bottom-1.5 left-1.5 right-1.5 z-30 flex items-center justify-between opacity-95 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity pointer-events-none">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCardSlides((prev) => ({
+                              ...prev,
+                              [tpl.id]: (activeSlideIdx - 1 + flyerSlideCount) % flyerSlideCount,
+                            }));
+                          }}
+                          className="pointer-events-auto p-1 bg-[#FAF8F4]/95 border border-[#D8D2C7] text-[#1B1B18] hover:border-[#1F4E46] hover:bg-white shadow-sm"
+                          title="Slide sebelumnya"
+                          aria-label="Slide sebelumnya"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCardSlides((prev) => ({
+                              ...prev,
+                              [tpl.id]: (activeSlideIdx + 1) % flyerSlideCount,
+                            }));
+                          }}
+                          className="pointer-events-auto p-1 bg-[#FAF8F4]/95 border border-[#D8D2C7] text-[#1B1B18] hover:border-[#1F4E46] hover:bg-white shadow-sm"
+                          title="Slide berikutnya"
+                          aria-label="Slide berikutnya"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <button
-                    onClick={() => onDuplicateTemplate(tpl)}
-                    className="p-1 text-[#5C5A54] hover:text-[#1F4E46] shrink-0"
-                    title="Duplikasi template"
-                  >
-                    <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
 
-        {shown.length === 0 && (
+                  <div className="px-2.5 py-2 border-t border-[#ECE7DD] flex items-center justify-between gap-2 bg-white">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-[#1B1B18] truncate">
+                        {tpl.name}
+                      </p>
+                      <p className="text-[10px] text-[#5C5A54] font-mono truncate">
+                        {spec.presetName}
+                        {flyerSlideCount > 1 ? ` · ${flyerSlideCount} Slide` : ''}
+                        {calSlideCount > 1 ? ` · ${calSlideCount} Lembar Jan–Des` : calSlideCount === 1 ? ' · Jan–Des' : ''}
+                        {hasBack && flyerSlideCount <= 1 ? ' · Bolak-Balik' : ''}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => onDuplicateTemplate(tpl)}
+                      className="p-1 text-[#5C5A54] hover:text-[#1F4E46] shrink-0"
+                      title="Duplikasi template"
+                    >
+                      <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {!loading && items.length === 0 && (
           <p className="py-16 text-center text-sm text-[#5C5A54]">
             Tidak ada template yang cocok dengan filter pencarian Anda.
           </p>
         )}
 
-        {filtered.length > shown.length && (
+        {!loading && hasMore && (
           <div className="pt-4 pb-8 flex flex-wrap items-center justify-center gap-3">
             <button
-              onClick={() => setVisibleCount((v) => v + 30)}
-              className="px-6 py-2.5 text-xs font-semibold bg-[#1F4E46] text-[#FAF8F4] hover:bg-[#173c36]"
+              onClick={() => handleLoadMore(PAGE_SIZE)}
+              disabled={loadingMore}
+              className="px-6 py-2.5 text-xs font-semibold bg-[#1F4E46] text-[#FAF8F4] hover:bg-[#173c36] flex items-center gap-2"
             >
-              Muat 30 Template Lagi ({filtered.length - shown.length} tersisa)
+              {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Muat 30 Template Lagi ({Math.max(0, total - items.length)} tersisa)
             </button>
             <button
-              onClick={() => setVisibleCount((v) => Math.min(filtered.length, v + 90))}
+              onClick={() => handleLoadMore(90)}
+              disabled={loadingMore}
               className="px-4 py-2.5 text-xs font-medium bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-[#1B1B18]"
             >
-              {filtered.length - shown.length <= 90 ? 'Tampilkan Semua' : 'Muat 90 Lagi'}
+              {total - items.length <= 90 ? 'Muat Semua Sisa' : 'Muat 90 Lagi'}
             </button>
           </div>
         )}

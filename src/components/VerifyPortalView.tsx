@@ -21,6 +21,7 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
   const [selectedCert, setSelectedCert] = useState<CertificateRecord | null>(null);
   const [selectedDoc, setSelectedDoc] = useState<StudioDocument | null>(null);
   const [verifyMessage, setVerifyMessage] = useState('');
+  const [hasSearched, setHasSearched] = useState(false);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -46,12 +47,17 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
   };
 
   const runSearch = async (q: string) => {
-    const list = await studioApi.searchPortal(q);
-    setResults(list);
+    setHasSearched(true);
+    const res = await studioApi.searchPortal(q);
+    if (res.error) {
+      setVerifyMessage(res.error);
+      setResults([]);
+      return;
+    }
+    setResults(res.items);
   };
 
   useEffect(() => {
-    void runSearch('');
     if (initialCode) {
       void loadCode(initialCode);
     }
@@ -70,7 +76,6 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
           instansi: selectedCert.organization,
           tanggal: selectedCert.issuedDate,
           kode: selectedCert.verifyCode,
-          ...(selectedCert.extraData || {}),
         },
         holidays,
         autoShrinkEnabled: true,
@@ -90,6 +95,11 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
   const handleSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = query.trim();
+    setVerifyMessage('');
+    if (!q) {
+      setVerifyMessage('Masukkan kode QR (mis. CS-2026-XXXXXX) atau minimal 3 huruf nama peserta.');
+      return;
+    }
     if (/^CS-\d{4}-[A-Z0-9]+$/i.test(q)) {
       await loadCode(q);
     }
@@ -111,7 +121,6 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
           instansi: selectedCert.organization,
           tanggal: selectedCert.issuedDate,
           kode: selectedCert.verifyCode,
-          ...(selectedCert.extraData || {}),
         },
         `${selectedCert.verifyCode}_${selectedCert.recipientName}`,
         true
@@ -131,13 +140,13 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
   return (
     <div className="flex-1 overflow-auto studio-scroll bg-[#E8E4DC] p-4 md:p-6">
       <div className="max-w-5xl mx-auto space-y-6">
-        {/* Search header */}
         <section className="bg-[#FAF8F4] border border-[#D8D2C7] p-5">
           <h2 className="text-lg font-semibold text-[#1B1B18]">
             Portal Verifikasi QR &amp; Unduh Mandiri Peserta
           </h2>
           <p className="text-xs text-[#5C5A54] mt-1">
-            Masukkan kode verifikasi dari QR code (contoh: <span className="font-mono">CS-2026-XXXXXX</span>) atau cari berdasarkan nama peserta dan nomor sertifikat.
+            Demi privasi peserta, portal tidak menampilkan daftar sertifikat terbuka. Masukkan kode verifikasi dari QR code (contoh:{' '}
+            <span className="font-mono">CS-2026-XXXXXX</span>) atau minimal 3 karakter nama/nomor sertifikat.
           </p>
           <form onSubmit={handleSearchSubmit} className="mt-4 flex gap-2">
             <div className="relative flex-1">
@@ -149,7 +158,7 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Cari kode QR, nomor sertifikat, atau nama peserta..."
+                placeholder="Kode QR, nomor sertifikat, atau minimal 3 huruf nama..."
                 className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-[#D8D2C7] focus:outline-none focus:border-[#1F4E46]"
               />
             </div>
@@ -169,17 +178,16 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
         </section>
 
         <div className="grid grid-cols-1 lg:grid-cols-[0.95fr_1.05fr] gap-6">
-          {/* Registry list */}
           <section className="bg-[#FAF8F4] border border-[#D8D2C7]">
             <div className="px-4 py-3 border-b border-[#D8D2C7] bg-[#F3EFE8]">
               <h3 className="text-xs font-semibold text-[#1B1B18] tabular-nums">
-                Registri Sertifikat Terbit ({results.length})
+                Hasil Pencarian ({results.length})
               </h3>
             </div>
             <div className="divide-y divide-[#E4DED4] max-h-[460px] overflow-auto studio-scroll">
               {results.map((item) => (
                 <button
-                  key={item.id}
+                  key={item.verifyCode}
                   onClick={() => loadCode(item.verifyCode)}
                   className={`w-full text-left px-4 py-3 transition-colors ${
                     selectedCert?.verifyCode === item.verifyCode
@@ -198,13 +206,14 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
               ))}
               {results.length === 0 && (
                 <p className="p-6 text-xs text-[#5C5A54] text-center leading-relaxed">
-                  Belum ada sertifikat yang diterbitkan ke portal. Buka tab Cetak Massal lalu klik Terbitkan Link Mandiri.
+                  {hasSearched
+                    ? 'Tidak ada sertifikat yang cocok dengan kata kunci tersebut.'
+                    : 'Masukkan kode verifikasi atau nama penerima (min. 3 karakter) untuk mencari sertifikat.'}
                 </p>
               )}
             </div>
           </section>
 
-          {/* Verified Detail & Self-Download */}
           <section className="bg-[#FAF8F4] border border-[#D8D2C7] p-5">
             {loading ? (
               <p className="text-xs text-[#5C5A54] py-12 text-center">Memeriksa keaslian dokumen...</p>
@@ -271,7 +280,7 @@ export const VerifyPortalView: React.FC<VerifyPortalViewProps> = ({
               </div>
             ) : (
               <div className="py-16 text-center text-xs text-[#5C5A54]">
-                Pilih salah satu sertifikat di sebelah kiri atau masukkan kode QR untuk melihat rincian verifikasi.
+                Pilih hasil pencarian di sebelah kiri atau masukkan kode QR untuk melihat rincian verifikasi.
               </div>
             )}
           </section>

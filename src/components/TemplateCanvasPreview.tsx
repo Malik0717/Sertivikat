@@ -1,55 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ActiveSide, HolidayRecord, StudioDocument } from '../types/studio';
-import { DEFAULT_PREVIEW_SAMPLE_ROW, renderDocumentToCanvas } from '../lib/canvasRenderer';
-
-const thumbCache = new Map<string, string>();
-const MAX_CACHE_ENTRIES = 600;
-const MAX_CONCURRENT = 3;
-
-let activeRenders = 0;
-const renderQueue: Array<() => void> = [];
-
-function scheduleRender(task: () => Promise<void>): () => void {
-  let cancelled = false;
-  const run = () => {
-    if (cancelled) return;
-    activeRenders++;
-    void task().finally(() => {
-      activeRenders--;
-      const next = renderQueue.shift();
-      if (next) next();
-    });
-  };
-  if (activeRenders < MAX_CONCURRENT) {
-    run();
-  } else {
-    renderQueue.push(run);
-  }
-  return () => {
-    cancelled = true;
-    const idx = renderQueue.indexOf(run);
-    if (idx !== -1) renderQueue.splice(idx, 1);
-  };
-}
-
-function setCache(key: string, url: string) {
-  if (thumbCache.size >= MAX_CACHE_ENTRIES) {
-    const firstKey = thumbCache.keys().next().value;
-    if (firstKey) thumbCache.delete(firstKey);
-  }
-  thumbCache.set(key, url);
-}
-
-let fontsReadyPromise: Promise<unknown> | null = null;
-function waitForFonts(): Promise<unknown> {
-  if (!fontsReadyPromise) {
-    fontsReadyPromise =
-      typeof document !== 'undefined' && 'fonts' in document
-        ? document.fonts.ready.catch(() => undefined)
-        : Promise.resolve();
-  }
-  return fontsReadyPromise;
-}
+import { renderDocumentToCanvas } from '../lib/canvasRenderer';
 
 interface TemplateCanvasPreviewProps {
   cacheKey: string;
@@ -57,102 +8,87 @@ interface TemplateCanvasPreviewProps {
   side?: ActiveSide;
   holidays: HolidayRecord[];
   maxWidthPx?: number;
-  className?: string;
   alt?: string;
+  className?: string;
 }
 
-/**
- * Renders a faithful 1:1 raster preview using the exact same canvas engine as
- * real print/PDF export (ornamental frames, ribbons, real QR codes, real
- * calendar dates/holidays/pasaran, Google Fonts, shadows, and rotations).
- */
+const previewCache = new Map<string, string>();
+
 export const TemplateCanvasPreview: React.FC<TemplateCanvasPreviewProps> = ({
   cacheKey,
   doc,
   side = 'front',
   holidays,
-  maxWidthPx = 420,
+  maxWidthPx = 280,
+  alt = 'Pratinjau template',
   className = '',
-  alt = '',
 }) => {
-  const fullKey = `${cacheKey}|${side}|${maxWidthPx}`;
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [inView, setInView] = useState(() => thumbCache.has(fullKey));
-  const [dataUrl, setDataUrl] = useState<string | null>(() => thumbCache.get(fullKey) ?? null);
+  const fullKey = `${cacheKey}|${side}|${maxWidthPx}|h${holidays.length}`;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [dataUrl, setDataUrl] = useState<string>(() => previewCache.get(fullKey) || '');
+  const [visible, setVisible] = useState<boolean>(() => Boolean(previewCache.get(fullKey)));
 
-  // Sync cached result when key changes
+  // Observe visibility so large template galleries render thumbnails lazily
   useEffect(() => {
-    const hit = thumbCache.get(fullKey);
-    if (hit) {
-      setDataUrl(hit);
-      setInView(true);
-    } else {
-      setDataUrl(null);
-    }
-  }, [fullKey]);
-
-  // Lazy-observe viewport entry
-  useEffect(() => {
-    if (inView || dataUrl) return;
-    const el = containerRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      setInView(true);
+    const cached = previewCache.get(fullKey);
+    if (cached) {
+      setDataUrl(cached);
+      setVisible(true);
       return;
     }
-    const io = new IntersectionObserver(
+    setDataUrl('');
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
-          setInView(true);
-          io.disconnect();
+          setVisible(true);
+          observer.disconnect();
         }
       },
-      { rootMargin: '280px 0px' }
+      { rootMargin: '180px' }
     );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [inView, dataUrl]);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fullKey]);
 
-  // Render exact canvas thumbnail offscreen when visible
+  // Render template canvas to cached data URL when visible
   useEffect(() => {
-    if (!inView || dataUrl) return;
-    let alive = true;
-    const cancel = scheduleRender(async () => {
-      await waitForFonts();
-      if (!alive) return;
-      try {
-        const pxPerMm = Math.max(0.25, maxWidthPx / Math.max(1, doc.spec.widthMm));
-        // Cap tall portrait/banner canvases cleanly so memory stays light
-        const heightEstimate = doc.spec.heightMm * pxPerMm;
-        const finalPxPerMm =
-          heightEstimate > maxWidthPx * 2.2
-            ? (maxWidthPx * 2.2) / Math.max(1, doc.spec.heightMm)
-            : pxPerMm;
+    if (!visible) return;
+    const cached = previewCache.get(fullKey);
+    if (cached) {
+      setDataUrl(cached);
+      return;
+    }
+    let cancelled = false;
+    const wMm = Math.max(1, doc.spec.widthMm || 210);
+    const hMm = Math.max(1, doc.spec.heightMm || 297);
+    const maxHeightPx = Math.round(maxWidthPx * 1.45);
+    const pxPerMm = Math.min(maxWidthPx / wMm, maxHeightPx / hMm);
 
-        const canvas = await renderDocumentToCanvas(doc, {
-          pxPerMm: finalPxPerMm,
-          rowData: DEFAULT_PREVIEW_SAMPLE_ROW,
-          holidays,
-          autoShrinkEnabled: true,
-          side,
-        });
-        if (!alive) return;
-        const url = canvas.toDataURL('image/webp', 0.88);
-        const finalUrl = url.startsWith('data:image/webp')
-          ? url
-          : canvas.toDataURL('image/jpeg', 0.88);
-        if (finalUrl) {
-          setCache(fullKey, finalUrl);
-          setDataUrl(finalUrl);
-        }
-      } catch {
-        // leave paper background placeholder
-      }
-    });
+    renderDocumentToCanvas(doc, {
+      pxPerMm,
+      holidays,
+      autoShrinkEnabled: true,
+      side,
+    })
+      .then((canvas) => {
+        if (cancelled) return;
+        const url = canvas.toDataURL('image/jpeg', 0.86);
+        previewCache.set(fullKey, url);
+        setDataUrl(url);
+      })
+      .catch(() => {
+        // Keep subtle paper background placeholder if preview fails
+      });
+
     return () => {
-      alive = false;
-      cancel();
+      cancelled = true;
     };
-  }, [inView, dataUrl, fullKey, doc, holidays, maxWidthPx, side]);
+  }, [visible, fullKey, doc, side, holidays, maxWidthPx]);
 
   const bgColor =
     side === 'back'
@@ -162,23 +98,18 @@ export const TemplateCanvasPreview: React.FC<TemplateCanvasPreviewProps> = ({
   return (
     <div
       ref={containerRef}
-      className={`w-full h-full relative overflow-hidden ${className}`}
+      className={`w-full h-full flex items-center justify-center overflow-hidden ${className}`}
       style={{ backgroundColor: bgColor }}
     >
       {dataUrl ? (
         <img
           src={dataUrl}
           alt={alt}
-          className="w-full h-full object-contain block select-none pointer-events-none"
           draggable={false}
+          className="w-full h-full object-contain block"
         />
       ) : (
-        <div
-          className="w-full h-full animate-pulse"
-          style={{ backgroundColor: bgColor }}
-        >
-          <div className="absolute inset-0 bg-[#1B1B18]/[0.04]" />
-        </div>
+        <div className="w-full h-full animate-pulse bg-[#EAE5DC]/45" aria-hidden="true" />
       )}
     </div>
   );

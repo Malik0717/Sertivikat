@@ -19,6 +19,7 @@ import {
   renderFrameDataUrl,
   renderTableDataUrl,
 } from '../lib/canvasRenderer';
+import { TableCanvasOverlay } from './TableCanvasOverlay';
 
 interface CanvasEditorProps {
   doc: StudioDocument;
@@ -31,9 +32,25 @@ interface CanvasEditorProps {
   snapToGrid: boolean;
   showBleed: boolean;
   showSafeArea: boolean;
+  showRulers?: boolean;
   holidays: HolidayRecord[];
   previewRow?: Record<string, string> | null;
   readOnly?: boolean;
+  onEditTable?: (id: string) => void;
+}
+
+interface SmartGuide {
+  posPct: number;
+  kind: 'center' | 'edge';
+}
+
+function pickRulerStepMm(pxPerDisplayMm: number): number {
+  const candidates = [5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
+  const minLabelSpacingPx = 42;
+  for (const step of candidates) {
+    if (step * pxPerDisplayMm >= minLabelSpacingPx) return step;
+  }
+  return 1000;
 }
 
 type TaggedFabricObject = FabricObject & {
@@ -53,9 +70,11 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
   snapToGrid,
   showBleed,
   showSafeArea,
+  showRulers = false,
   holidays,
   previewRow,
   readOnly = false,
+  onEditTable,
 }) => {
   const activeElements = side === 'back' ? doc.backElements || [] : doc.elements;
   const activeBgColor =
@@ -68,7 +87,8 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
   const fabricRef = useRef<FabricCanvas | null>(null);
   const isSyncingRef = useRef(false);
   const renderTokenRef = useRef(0);
-  const [guides, setGuides] = useState<{ v?: number; h?: number }>({});
+  const [guides, setGuides] = useState<{ v?: SmartGuide; h?: SmartGuide }>({});
+  const [movingTableId, setMovingTableId] = useState<string | null>(null);
 
   const baseScale = getDisplayBaseScale(doc.spec.widthMm, doc.spec.heightMm);
   const logicalW = Math.round(doc.spec.widthMm * baseScale);
@@ -81,7 +101,9 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     baseScale,
     logicalW,
     logicalH,
+    zoom,
     readOnly,
+    onEditTable,
   });
   callbacksRef.current = {
     onSelect,
@@ -90,7 +112,9 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     baseScale,
     logicalW,
     logicalH,
+    zoom,
     readOnly,
+    onEditTable,
   };
 
   // Fit canvas nicely into viewport on document size change
@@ -138,22 +162,93 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     fc.on('object:moving', (e) => {
       const obj = e.target as TaggedFabricObject | undefined;
       if (!obj) return;
-      const { snapToGrid: snap, baseScale: bs, logicalW: lw, logicalH: lh } = callbacksRef.current;
-      const nextGuides: { v?: number; h?: number } = {};
+      const {
+        snapToGrid: snap,
+        baseScale: bs,
+        logicalW: lw,
+        logicalH: lh,
+        zoom: currentZoom,
+      } = callbacksRef.current;
 
-      // Smart center guides (within 6 logical px)
-      const centerX = obj.getCenterPoint().x;
-      const centerY = obj.getCenterPoint().y;
-      const tol = 6;
-      if (Math.abs(centerX - lw / 2) < tol) {
-        const halfW = (obj.getScaledWidth() || 0) / 2;
-        obj.set({ left: lw / 2 - halfW });
-        nextGuides.v = 50;
+      const nextGuides: { v?: SmartGuide; h?: SmartGuide } = {};
+      const tol = Math.max(3, 6 / Math.max(0.2, currentZoom));
+
+      const left = obj.left || 0;
+      const top = obj.top || 0;
+      const scaledW = obj.getScaledWidth() || 0;
+      const scaledH = obj.getScaledHeight() || 0;
+      const cx = left + scaledW / 2;
+      const cy = top + scaledH / 2;
+      const right = left + scaledW;
+      const bottom = top + scaledH;
+
+      // Collect snap candidates (canvas center, edges, safe inset, and other visible elements)
+      const safeInset = Math.max(8, Math.min(lw, lh) * 0.045);
+      const xTargets: Array<{ pos: number; kind: 'center' | 'edge' }> = [
+        { pos: lw / 2, kind: 'center' },
+        { pos: safeInset, kind: 'edge' },
+        { pos: lw - safeInset, kind: 'edge' },
+      ];
+      const yTargets: Array<{ pos: number; kind: 'center' | 'edge' }> = [
+        { pos: lh / 2, kind: 'center' },
+        { pos: safeInset, kind: 'edge' },
+        { pos: lh - safeInset, kind: 'edge' },
+      ];
+
+      for (const other of fc.getObjects()) {
+        if (other === obj || !other.visible) continue;
+        const oLeft = other.left || 0;
+        const oTop = other.top || 0;
+        const oW = other.getScaledWidth() || 0;
+        const oH = other.getScaledHeight() || 0;
+        xTargets.push(
+          { pos: oLeft, kind: 'edge' },
+          { pos: oLeft + oW / 2, kind: 'edge' },
+          { pos: oLeft + oW, kind: 'edge' }
+        );
+        yTargets.push(
+          { pos: oTop, kind: 'edge' },
+          { pos: oTop + oH / 2, kind: 'edge' },
+          { pos: oTop + oH, kind: 'edge' }
+        );
       }
-      if (Math.abs(centerY - lh / 2) < tol) {
-        const halfH = (obj.getScaledHeight() || 0) / 2;
-        obj.set({ top: lh / 2 - halfH });
-        nextGuides.h = 50;
+
+      // Snap X axis (check center, left, right)
+      let bestXDist = tol;
+      let snapDeltaX: number | null = null;
+      let bestGuideX: SmartGuide | undefined;
+      for (const target of xTargets) {
+        for (const edge of [cx, left, right]) {
+          const d = Math.abs(edge - target.pos);
+          if (d < bestXDist) {
+            bestXDist = d;
+            snapDeltaX = target.pos - edge;
+            bestGuideX = { posPct: (target.pos / lw) * 100, kind: target.kind };
+          }
+        }
+      }
+      if (snapDeltaX !== null && bestGuideX) {
+        obj.set({ left: left + snapDeltaX });
+        nextGuides.v = bestGuideX;
+      }
+
+      // Snap Y axis (check center, top, bottom)
+      let bestYDist = tol;
+      let snapDeltaY: number | null = null;
+      let bestGuideY: SmartGuide | undefined;
+      for (const target of yTargets) {
+        for (const edge of [cy, top, bottom]) {
+          const d = Math.abs(edge - target.pos);
+          if (d < bestYDist) {
+            bestYDist = d;
+            snapDeltaY = target.pos - edge;
+            bestGuideY = { posPct: (target.pos / lh) * 100, kind: target.kind };
+          }
+        }
+      }
+      if (snapDeltaY !== null && bestGuideY) {
+        obj.set({ top: top + snapDeltaY });
+        nextGuides.h = bestGuideY;
       }
 
       if (snap && !nextGuides.v && !nextGuides.h) {
@@ -164,10 +259,14 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
         });
       }
       setGuides(nextGuides);
+      if (obj.__elType === 'table' && obj.__elId) {
+        setMovingTableId(obj.__elId);
+      }
     });
 
     fc.on('object:modified', (e) => {
       setGuides({});
+      setMovingTableId(null);
       if (isSyncingRef.current || callbacksRef.current.readOnly) return;
       const obj = e.target as TaggedFabricObject | undefined;
       if (!obj || !obj.__elId) return;
@@ -201,6 +300,19 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
       const elId = obj?.__elId;
       if (!obj || !elId || !(obj instanceof Textbox)) return;
       callbacksRef.current.onUpdateElement(elId, { text: obj.text || '' }, false);
+    });
+
+    fc.on('mouse:up', () => {
+      setMovingTableId(null);
+      setGuides({});
+    });
+
+    fc.on('mouse:dblclick', (e) => {
+      if (callbacksRef.current.readOnly) return;
+      const obj = e.target as TaggedFabricObject | undefined;
+      if (obj?.__elType === 'table' && obj.__elId && callbacksRef.current.onEditTable) {
+        callbacksRef.current.onEditTable(obj.__elId);
+      }
     });
 
     return () => {
@@ -485,6 +597,11 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
               const img = await FabricImage.fromURL(url, { crossOrigin: 'anonymous' });
               img.set({
                 ...commonProps,
+                hasControls: false,
+                hasBorders: true,
+                lockScalingX: true,
+                lockScalingY: true,
+                lockRotation: true,
                 scaleX: width / (img.width || width),
                 scaleY: height / (img.height || height),
               });
@@ -503,21 +620,26 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
       }
 
       if (token !== renderTokenRef.current) return;
-      fc.clear();
-      fc.backgroundColor = activeBgColor;
-      for (const o of existingObjects) {
-        fc.add(o);
-      }
+      try {
+        fc.clear();
+        fc.backgroundColor = activeBgColor;
+        for (const o of existingObjects) {
+          fc.add(o);
+        }
 
-      if (selectedId && !readOnly) {
-        const match = existingObjects.find((o) => o.__elId === selectedId);
-        if (match && match.selectable) {
-          fc.setActiveObject(match);
+        if (selectedId && !readOnly) {
+          const match = existingObjects.find((o) => o.__elId === selectedId);
+          if (match && match.selectable) {
+            fc.setActiveObject(match);
+          }
+        }
+
+        fc.renderAll();
+      } finally {
+        if (token === renderTokenRef.current) {
+          isSyncingRef.current = false;
         }
       }
-
-      fc.renderAll();
-      isSyncingRef.current = false;
     };
 
     void sync();
@@ -544,6 +666,15 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
 
   const bleedPx = doc.spec.bleedMm * baseScale;
   const safeInsetPx = Math.max(8, Math.min(doc.spec.widthMm, doc.spec.heightMm) * 0.045 * baseScale);
+  const displayW = logicalW * zoom;
+  const displayH = logicalH * zoom;
+  const pxPerDisplayMm = baseScale * zoom;
+  const rulerStepMm = pickRulerStepMm(pxPerDisplayMm);
+  const subStepMm = rulerStepMm >= 50 ? rulerStepMm / 5 : rulerStepMm / 2;
+  const unitLabel = doc.spec.unit === 'cm' ? 'cm' : 'mm';
+  const formatTick = (mm: number) =>
+    doc.spec.unit === 'cm' ? String(Number((mm / 10).toFixed(1))) : String(Math.round(mm));
+  const rulerSize = 20;
 
   return (
     <div
@@ -555,18 +686,114 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
         }
       }}
     >
-      {/* Scaled print sheet container */}
+      {/* Scaled print sheet container with optional physical rulers */}
       <div className="relative shrink-0">
         {doc.doubleSided && (
-          <div className="absolute -top-6 left-0 text-[10px] font-mono uppercase tracking-wider text-[#5C5A54]">
+          <div
+            className="absolute left-0 text-[10px] font-mono uppercase tracking-wider text-[#5C5A54]"
+            style={{ top: showRulers ? -40 : -24 }}
+          >
             {side === 'back' ? 'Sisi Belakang (Halaman 2)' : 'Sisi Depan (Halaman 1)'}
           </div>
         )}
+
+        {/* Top Horizontal Ruler */}
+        {showRulers && (
+          <>
+            <div
+              className="pointer-events-none absolute bg-[#FAF8F4] border border-[#D8D2C7] flex items-center justify-center text-[8px] font-mono text-[#858178]"
+              style={{
+                width: rulerSize,
+                height: rulerSize,
+                left: -rulerSize,
+                top: -rulerSize,
+              }}
+            >
+              {unitLabel}
+            </div>
+            <svg
+              className="pointer-events-none absolute bg-[#FAF8F4] border-t border-r border-b border-[#D8D2C7]"
+              width={displayW}
+              height={rulerSize}
+              style={{ left: 0, top: -rulerSize }}
+            >
+              {Array.from({ length: Math.floor(doc.spec.widthMm / subStepMm) + 1 }).map((_, idx) => {
+                const mm = idx * subStepMm;
+                const x = mm * pxPerDisplayMm;
+                if (x > displayW + 1) return null;
+                const isMajor = Math.abs(mm % rulerStepMm) < 0.01;
+                return (
+                  <g key={idx}>
+                    <line
+                      x1={x}
+                      y1={isMajor ? 4 : 13}
+                      x2={x}
+                      y2={rulerSize}
+                      stroke={isMajor ? '#5C5A54' : '#B8B1A5'}
+                      strokeWidth={1}
+                    />
+                    {isMajor && x < displayW - 14 && (
+                      <text
+                        x={x + 2.5}
+                        y={11}
+                        fill="#5C5A54"
+                        fontSize="8.5"
+                        fontFamily='"JetBrains Mono", monospace'
+                      >
+                        {formatTick(mm)}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+            {/* Left Vertical Ruler */}
+            <svg
+              className="pointer-events-none absolute bg-[#FAF8F4] border-l border-r border-b border-[#D8D2C7]"
+              width={rulerSize}
+              height={displayH}
+              style={{ left: -rulerSize, top: 0 }}
+            >
+              {Array.from({ length: Math.floor(doc.spec.heightMm / subStepMm) + 1 }).map((_, idx) => {
+                const mm = idx * subStepMm;
+                const y = mm * pxPerDisplayMm;
+                if (y > displayH + 1) return null;
+                const isMajor = Math.abs(mm % rulerStepMm) < 0.01;
+                return (
+                  <g key={idx}>
+                    <line
+                      x1={isMajor ? 4 : 13}
+                      y1={y}
+                      x2={rulerSize}
+                      y2={y}
+                      stroke={isMajor ? '#5C5A54' : '#B8B1A5'}
+                      strokeWidth={1}
+                    />
+                    {isMajor && y < displayH - 14 && (
+                      <text
+                        x={9}
+                        y={y + 3}
+                        fill="#5C5A54"
+                        fontSize="8.5"
+                        fontFamily='"JetBrains Mono", monospace'
+                        transform={`rotate(-90 9 ${y + 3})`}
+                        textAnchor="end"
+                      >
+                        {formatTick(mm)}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </>
+        )}
+
         <div
           className="relative bg-white shadow-[0_14px_38px_rgba(27,27,24,0.14)]"
           style={{
-            width: logicalW * zoom,
-            height: logicalH * zoom,
+            width: displayW,
+            height: displayH,
           }}
         >
         {/* CSS transform scales Fabric logical canvas cleanly without losing crispness */}
@@ -597,19 +824,38 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
             />
           )}
 
-          {/* Smart center snap guides */}
+          {/* Smart alignment snap guides (center + edges + element alignment) */}
           {guides.v !== undefined && (
             <div
-              className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#B84A39]"
-              style={{ left: `${guides.v}%` }}
+              className={`pointer-events-none absolute top-0 bottom-0 w-px ${
+                guides.v.kind === 'center' ? 'bg-[#B84A39]' : 'bg-[#1F4E46]'
+              }`}
+              style={{ left: `${guides.v.posPct}%` }}
             />
           )}
           {guides.h !== undefined && (
             <div
-              className="pointer-events-none absolute left-0 right-0 h-px bg-[#B84A39]"
-              style={{ top: `${guides.h}%` }}
+              className={`pointer-events-none absolute left-0 right-0 h-px ${
+                guides.h.kind === 'center' ? 'bg-[#B84A39]' : 'bg-[#1F4E46]'
+              }`}
+              style={{ top: `${guides.h.posPct}%` }}
             />
           )}
+
+          {/* Direct on-canvas table / column / row resize handles */}
+          {!readOnly && selectedId && movingTableId !== selectedId && (() => {
+            const selTable = activeElements.find((el) => el.id === selectedId && el.type === 'table');
+            if (!selTable) return null;
+            return (
+              <TableCanvasOverlay
+                element={selTable}
+                baseScale={baseScale}
+                zoom={zoom}
+                onUpdateElement={onUpdateElement}
+                onOpenExcelTable={onEditTable}
+              />
+            );
+          })()}
         </div>
         </div>
       </div>

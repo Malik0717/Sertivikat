@@ -1,28 +1,59 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlignCenter,
   AlignCenterHorizontal,
+  AlignLeft,
+  AlignRight,
+  ArrowDown,
+  ArrowUp,
+  Bold,
+  Bookmark,
+  Calendar,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsDown,
+  ChevronsUp,
+  Circle,
+  Columns3,
   Copy,
   CopyPlus,
+  Crop,
   Download,
+  Eraser,
   Eye,
+  EyeOff,
+  Frame,
   Grid,
+  Image as ImageIcon,
+  Italic,
   Layers,
   LayoutGrid,
+  Loader2,
+  Lock,
   Maximize2,
+  Minus,
   Palette,
+  PenTool,
   Plus,
   PlusSquare,
   Printer,
+  QrCode,
   Redo2,
+  Ruler,
   Save,
   Scissors,
   SlidersHorizontal,
   Smartphone,
+  Square,
+  Stamp,
+  Table2,
   Trash2,
   Type,
+  Underline,
   Undo2,
+  Unlock,
+  Upload,
   UserCircle2,
   X,
   ZoomIn,
@@ -40,16 +71,20 @@ import {
   ShapeKind,
   StudioDocument,
   StudioElement,
+  TableConfig,
   TemplateRecord,
 } from './types/studio';
 import { SEED_TEMPLATES } from './data/seedTemplates';
-import { getBackSideElements } from './data/templateLibrary';
+import { buildMatchingBackSide } from './lib/backSideBuilder';
 import { RICH_PALETTES } from './lib/artworkLibrary';
 import { DEFAULT_INDONESIAN_HOLIDAYS } from './lib/calendar';
 import {
   CALENDAR_VARIANT_LABELS,
+  DOCUMENT_FONTS,
   DOCUMENT_PRESETS,
+  DYNAMIC_VARIABLES,
   formatDimension,
+  TEXT_STYLE_PRESETS,
   TextStylePreset,
 } from './data/presets';
 import { setAuthToken, studioApi } from './lib/api';
@@ -71,12 +106,19 @@ import { CalendarHolidayModal } from './components/CalendarHolidayModal';
 import { AuthModal } from './components/AuthModal';
 import { QuickEditTextModal } from './components/QuickEditTextModal';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
-
-const MAX_HISTORY = 40;
-
-function cloneDoc(doc: StudioDocument): StudioDocument {
-  return JSON.parse(JSON.stringify(doc)) as StudioDocument;
-}
+import { ExcelTableModal } from './components/ExcelTableModal';
+import { RemoveBgModal } from './components/RemoveBgModal';
+import { StampWatermarkModal } from './components/StampWatermarkModal';
+import { ImageCropFilterModal } from './components/ImageCropFilterModal';
+import { StudioHeader } from './components/StudioHeader';
+import { SlideBar } from './components/SlideBar';
+import { MobileBottomBar } from './components/MobileBottomBar';
+import { useAuth } from './hooks/useAuth';
+import {
+  cloneStudioDoc as cloneDoc,
+  MAX_EDITOR_HISTORY as MAX_HISTORY,
+  useEditorHistory,
+} from './hooks/useEditorHistory';
 
 function makeElId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -88,25 +130,33 @@ export default function App() {
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
 
   const [templates, setTemplates] = useState<TemplateRecord[]>(SEED_TEMPLATES);
+  const [galleryRefreshKey, setGalleryRefreshKey] = useState(0);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [holidays, setHolidays] = useState<HolidayRecord[]>(DEFAULT_INDONESIAN_HOLIDAYS);
 
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
   const [projectName, setProjectName] = useState<string>(SEED_TEMPLATES[0].name);
-  const [doc, setDoc] = useState<StudioDocument>(() => cloneDoc(SEED_TEMPLATES[0].doc));
+  const {
+    doc,
+    setDoc,
+    past,
+    setPast,
+    future,
+    setFuture,
+    commitDoc,
+    undo: handleUndo,
+    redo: handleRedo,
+  } = useEditorHistory(SEED_TEMPLATES[0].doc);
   const [activeSide, setActiveSide] = useState<ActiveSide>('front');
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-
-  // Undo / Redo stacks (minimum 30 steps; set to 40)
-  const [past, setPast] = useState<StudioDocument[]>([]);
-  const [future, setFuture] = useState<StudioDocument[]>([]);
 
   // Canvas view aids
   const [zoom, setZoom] = useState(0.75);
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [showBleed, setShowBleed] = useState(true);
   const [showSafeArea, setShowSafeArea] = useState(false);
+  const [showRulers, setShowRulers] = useState(true);
 
   // Modals & notifications
   const [signatureOpen, setSignatureOpen] = useState(false);
@@ -115,21 +165,50 @@ export default function App() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [layerMenuOpen, setLayerMenuOpen] = useState(false);
+  const [textModelMenuOpen, setTextModelMenuOpen] = useState(false);
+  const [deleteMenuOpen, setDeleteMenuOpen] = useState(false);
+  const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
+  const [topUploading, setTopUploading] = useState(false);
+  const [deleteMenuFilter, setDeleteMenuFilter] = useState<
+    'all' | 'text' | 'media' | 'shape' | 'other'
+  >('all');
+  const [deleteMenuQuery, setDeleteMenuQuery] = useState('');
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [excelModalState, setExcelModalState] = useState<{
+    open: boolean;
+    editingElementId: string | null;
+    editingElementName: string | null;
+    initialConfig: TableConfig | null;
+    initialMode: 'grid' | 'columns';
+  }>({
+    open: false,
+    editingElementId: null,
+    editingElementName: null,
+    initialConfig: null,
+    initialMode: 'grid',
+  });
+  const [removeBgTargetId, setRemoveBgTargetId] = useState<string | null>(null);
+  const [cropFilterTargetId, setCropFilterTargetId] = useState<string | null>(null);
+  const [stampModalState, setStampModalState] = useState<{
+    open: boolean;
+    tab: 'stamp' | 'watermark';
+  }>({ open: false, tab: 'stamp' });
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<'account' | 'apk'>('account');
   const [portalCode, setPortalCode] = useState('');
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
 
-  const [auth, setAuth] = useState<AuthState>({
-    mode: 'local',
-    token: null,
-    user: null,
-    needsSetup: false,
-    passcodeOverride: false,
-  });
+  const { auth, applyAuthStatus, handleAuthSuccess, handleLogout } = useAuth();
 
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const themeMenuRef = useRef<HTMLDivElement>(null);
+  const layerMenuRef = useRef<HTMLDivElement>(null);
+  const textModelMenuRef = useRef<HTMLDivElement>(null);
+  const deleteMenuRef = useRef<HTMLDivElement>(null);
+  const uploadMenuRef = useRef<HTMLDivElement>(null);
+  const topUploadNormalRef = useRef<HTMLInputElement>(null);
+  const topUploadBgRef = useRef<HTMLInputElement>(null);
 
   const notify = useCallback((msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -154,19 +233,13 @@ export default function App() {
         studioApi.listProjects(),
         studioApi.listHolidays(),
       ]);
-      setAuth((prev) => ({
-        ...prev,
-        needsSetup: authStatus.needsSetup,
-        passcodeOverride: authStatus.passcodeOverride,
-        mode: authStatus.authenticated ? 'authenticated' : 'local',
-        user: authStatus.user,
-      }));
+      applyAuthStatus(authStatus);
       if (tplList.length > 0) setTemplates(tplList);
       setProjects(prjList);
       if (holList.length > 0) setHolidays(holList);
     };
     void bootstrap();
-  }, []);
+  }, [applyAuthStatus]);
 
   // Close export popover when clicking outside
   useEffect(() => {
@@ -192,36 +265,57 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handler);
   }, [themeMenuOpen]);
 
-  const commitDoc = useCallback((updater: (prev: StudioDocument) => StudioDocument, recordHistory = true) => {
-    setDoc((prev) => {
-      const next = updater(prev);
-      if (recordHistory) {
-        setPast((h) => [...h.slice(-(MAX_HISTORY - 1)), cloneDoc(prev)]);
-        setFuture([]);
+  // Close layer shortcut menu when clicking outside
+  useEffect(() => {
+    if (!layerMenuOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (layerMenuRef.current && !layerMenuRef.current.contains(e.target as Node)) {
+        setLayerMenuOpen(false);
       }
-      return next;
-    });
-  }, []);
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [layerMenuOpen]);
 
-  const handleUndo = useCallback(() => {
-    setPast((prevPast) => {
-      if (prevPast.length === 0) return prevPast;
-      const previous = prevPast[prevPast.length - 1];
-      setFuture((f) => [cloneDoc(doc), ...f.slice(0, MAX_HISTORY - 1)]);
-      setDoc(previous);
-      return prevPast.slice(0, -1);
-    });
-  }, [doc]);
+  // Close text model shortcut menu when clicking outside
+  useEffect(() => {
+    if (!textModelMenuOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (textModelMenuRef.current && !textModelMenuRef.current.contains(e.target as Node)) {
+        setTextModelMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [textModelMenuOpen]);
 
-  const handleRedo = useCallback(() => {
-    setFuture((prevFuture) => {
-      if (prevFuture.length === 0) return prevFuture;
-      const next = prevFuture[0];
-      setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), cloneDoc(doc)]);
-      setDoc(next);
-      return prevFuture.slice(1);
-    });
-  }, [doc]);
+  // Close delete shortcut menu when clicking outside
+  useEffect(() => {
+    if (!deleteMenuOpen) {
+      setConfirmBulkDelete(false);
+      return;
+    }
+    const handler = (e: MouseEvent) => {
+      if (deleteMenuRef.current && !deleteMenuRef.current.contains(e.target as Node)) {
+        setDeleteMenuOpen(false);
+        setConfirmBulkDelete(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [deleteMenuOpen]);
+
+  // Close upload shortcut menu when clicking outside
+  useEffect(() => {
+    if (!uploadMenuOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (uploadMenuRef.current && !uploadMenuRef.current.contains(e.target as Node)) {
+        setUploadMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [uploadMenuOpen]);
 
   const activeElements = activeSide === 'back' ? (doc.backElements ?? []) : doc.elements;
 
@@ -290,6 +384,22 @@ export default function App() {
       setSelectedId((prev) => (prev === id ? null : prev));
     },
     [commitDoc, updateSideElements, activeSide]
+  );
+
+  const handleBulkDeleteIds = useCallback(
+    (ids: string[], label: string) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      commitDoc(
+        (prev) =>
+          updateSideElements(prev, activeSide, (els) => els.filter((el) => !idSet.has(el.id))),
+        true
+      );
+      setSelectedId((prev) => (prev && idSet.has(prev) ? null : prev));
+      setConfirmBulkDelete(false);
+      notify(`${ids.length} ${label} dihapus (Ctrl+Z untuk batalkan).`);
+    },
+    [commitDoc, updateSideElements, activeSide, notify]
   );
 
   // Keyboard shortcuts
@@ -594,6 +704,29 @@ export default function App() {
     }
   };
 
+  const handleTopMenuUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    asBackground: boolean
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setTopUploading(true);
+    try {
+      const url = await studioApi.uploadImage(file);
+      handleAddImage(url, asBackground);
+      notify(
+        asBackground
+          ? 'Gambar background penuh berhasil diunggah.'
+          : 'Gambar / logo berhasil diunggah ke kanvas.'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal mengunggah gambar.', true);
+    } finally {
+      setTopUploading(false);
+    }
+  };
+
   const handleAddSignature = (dataUrl: string) => {
     const w = doc.spec.widthMm * 0.22;
     const h = w * 0.42;
@@ -837,31 +970,36 @@ export default function App() {
         if (prev.backElements && prev.backElements.length > 0) {
           return { ...prev, doubleSided: true };
         }
-        const palette = RICH_PALETTES[0];
-        const generated = getBackSideElements(
-          prev.spec.category,
-          palette,
-          prev.spec.widthMm,
-          prev.spec.heightMm,
-          makeElId('bk'),
-          projectName,
-          'CetakStudio',
-          2027
-        );
+        const matched = buildMatchingBackSide(prev, (p) => makeElId(p), projectName, 2027);
         return {
           ...prev,
           doubleSided: true,
-          backBackgroundColor: palette.paper,
-          backElements: generated,
+          backBackgroundColor: matched.backBackgroundColor,
+          backElements: matched.backElements,
         };
       }, true);
-      notify('Mode bolak-balik (2 sisi) diaktifkan.');
+      notify('Mode 2 sisi aktif. Model belakang disamakan dengan depan dengan isi berbeda.');
     } else {
       commitDoc((prev) => ({ ...prev, doubleSided: false }), true);
       setActiveSide('front');
       setSelectedId(null);
       notify('Mode satu sisi aktif.');
     }
+  };
+
+  const handleDeleteBackSide = () => {
+    commitDoc(
+      (prev) => ({
+        ...prev,
+        doubleSided: false,
+        backBackgroundColor: undefined,
+        backElements: undefined,
+      }),
+      true
+    );
+    setActiveSide('front');
+    setSelectedId(null);
+    notify('Sisi belakang dihapus. Sekarang hanya sisi depan (1 sisi).');
   };
 
   const handleCopyFrontToBack = () => {
@@ -902,27 +1040,17 @@ export default function App() {
 
   const handleApplyBackPreset = () => {
     commitDoc((prev) => {
-      const palette = RICH_PALETTES[0];
-      const generated = getBackSideElements(
-        prev.spec.category,
-        palette,
-        prev.spec.widthMm,
-        prev.spec.heightMm,
-        makeElId('bk'),
-        projectName,
-        'CetakStudio',
-        2027
-      );
+      const matched = buildMatchingBackSide(prev, (p) => makeElId(p), projectName, 2027);
       return {
         ...prev,
         doubleSided: true,
-        backBackgroundColor: palette.paper,
-        backElements: generated,
+        backBackgroundColor: matched.backBackgroundColor,
+        backElements: matched.backElements,
       };
     }, true);
     setActiveSide('back');
     setSelectedId(null);
-    notify('Tata letak sisi belakang otomatis diterapkan.');
+    notify('Desain belakang dibuat senada dengan depan.');
   };
 
   const handleUpdateBackBackground = (color: string) => {
@@ -1395,210 +1523,234 @@ export default function App() {
 
   const selectedElement = activeElements.find((e) => e.id === selectedId) ?? null;
 
+  const handleOpenExcelTableNew = useCallback((mode: 'grid' | 'columns' = 'grid') => {
+    setLayerMenuOpen(false);
+    setExcelModalState({
+      open: true,
+      editingElementId: null,
+      editingElementName: null,
+      initialConfig: null,
+      initialMode: mode,
+    });
+  }, []);
+
+  const handleOpenExcelTableEdit = useCallback((el: StudioElement) => {
+    if (el.type !== 'table' || !el.tableConfig) return;
+    setExcelModalState({
+      open: true,
+      editingElementId: el.id,
+      editingElementName: el.name,
+      initialConfig: JSON.parse(JSON.stringify(el.tableConfig)) as TableConfig,
+      initialMode: el.tableConfig.mode,
+    });
+  }, []);
+
+  const handleOpenExcelTableById = useCallback(
+    (id: string) => {
+      const target = activeElements.find((e) => e.id === id);
+      if (target) handleOpenExcelTableEdit(target);
+    },
+    [activeElements, handleOpenExcelTableEdit]
+  );
+
+  const handleConfirmExcelTables = useCallback(
+    (
+      sheets: { name: string; config: TableConfig }[],
+      editingElementId?: string | null
+    ) => {
+      if (sheets.length === 0) {
+        setExcelModalState((prev) => ({ ...prev, open: false }));
+        return;
+      }
+
+      let firstIdxForNew = 0;
+      if (editingElementId) {
+        const first = sheets[0];
+        handleUpdateElement(
+          editingElementId,
+          { name: first.name, tableConfig: first.config },
+          true
+        );
+        firstIdxForNew = 1;
+      }
+
+      const toAdd = sheets.slice(firstIdxForNew);
+      if (toAdd.length > 0) {
+        const pad = Math.max(8, doc.spec.widthMm * 0.08);
+        const w = Number((doc.spec.widthMm - pad * 2).toFixed(1));
+        const newElements: StudioElement[] = toAdd.map((sh, i) => {
+          const isCols = sh.config.mode === 'columns';
+          const rowCount = isCols ? 3 : Math.max(2, sh.config.rows.length + (sh.config.showHeader !== false ? 1 : 0));
+          const suggestedH = isCols
+            ? doc.spec.heightMm * 0.24
+            : Math.min(doc.spec.heightMm * 0.55, Math.max(doc.spec.heightMm * 0.16, rowCount * 7.5));
+          const h = Number(suggestedH.toFixed(1));
+          const offsetY = i * 10;
+          const baseY = Math.max(6, (doc.spec.heightMm - h) / 2 + offsetY);
+          const clampedY = Math.min(Math.max(4, baseY), Math.max(4, doc.spec.heightMm - h - 4));
+          return {
+            id: makeElId('tbl'),
+            type: 'table',
+            name: sh.name || (isCols ? 'Kotak Kolom' : 'Tabel Excel'),
+            x: Number(pad.toFixed(1)),
+            y: Number(clampedY.toFixed(1)),
+            width: w,
+            height: h,
+            rotation: 0,
+            opacity: 1,
+            visible: true,
+            locked: false,
+            tableConfig: sh.config,
+          };
+        });
+
+        commitDoc(
+          (prev) =>
+            updateSideElements(prev, activeSide, (els) => [...els, ...newElements]),
+          true
+        );
+        setSelectedId(newElements[newElements.length - 1].id);
+      }
+
+      setExcelModalState((prev) => ({ ...prev, open: false }));
+      notify(
+        editingElementId
+          ? toAdd.length > 0
+            ? `Tabel diperbarui & ${toAdd.length} tabel baru ditambahkan.`
+            : 'Perubahan tabel Excel disimpan.'
+          : sheets.length > 1
+            ? `${sheets.length} tabel Excel berhasil dimasukkan ke kanvas.`
+            : `Tabel "${sheets[0].name}" dimasukkan ke kanvas.`
+      );
+    },
+    [activeSide, commitDoc, doc.spec.heightMm, doc.spec.widthMm, handleUpdateElement, notify, updateSideElements]
+  );
+
+  const handleApplyOrInsertTextPreset = useCallback(
+    (preset: TextStylePreset, forceInsert = false) => {
+      setTextModelMenuOpen(false);
+      if (!forceInsert && selectedElement && selectedElement.type === 'text') {
+        handleUpdateElement(
+          selectedElement.id,
+          {
+            fontFamily: preset.fontFamily,
+            fontSize: Math.round(
+              preset.fontSize * Math.min(1.4, Math.max(0.85, doc.spec.widthMm / 210))
+            ),
+            fontWeight: preset.fontWeight,
+            fontStyle: preset.fontStyle,
+            underline: Boolean(preset.underline),
+            letterSpacing: preset.letterSpacing,
+            lineHeight: preset.lineHeight,
+            textAlign: preset.textAlign,
+            color: preset.color,
+          },
+          true
+        );
+        notify(`Model teks "${preset.label}" diterapkan ke teks terpilih.`);
+      } else {
+        handleAddTextPreset(preset);
+      }
+    },
+    [doc.spec.widthMm, handleAddTextPreset, handleUpdateElement, notify, selectedElement]
+  );
+
+  const handleTopBarImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    asBackground: boolean
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLayerMenuOpen(false);
+    try {
+      const url = await studioApi.uploadImage(file);
+      handleAddImage(url, asBackground);
+      notify(asBackground ? 'Foto latar berhasil ditambahkan.' : 'Gambar berhasil ditambahkan.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal mengunggah gambar.', true);
+    }
+  };
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#E8E4DC] text-[#1B1B18]">
-      {/* Top Bar Contract: 3 clean non-overlapping zones */}
-      <header className="relative h-14 shrink-0 bg-[#FAF8F4] border-b border-[#D8D2C7] px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-3 md:gap-6 z-40">
-        {/* Zone 1: Wordmark */}
-        <button
-          onClick={() => setActiveTab('editor')}
-          className="text-base sm:text-lg font-bold tracking-tight text-[#1B1B18] whitespace-nowrap shrink-0"
-        >
-          CetakStudio
-        </button>
+      <StudioHeader
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        exportMenuOpen={exportMenuOpen}
+        onToggleExportMenu={() => setExportMenuOpen((v) => !v)}
+        onCloseExportMenu={() => setExportMenuOpen(false)}
+        exportMenuRef={exportMenuRef}
+        calendarSlideCount={calendarSlides.length}
+        docSlideCount={docSlides.length}
+        onOpenQuickEdit={() => setQuickEditOpen(true)}
+        onOpenPreview={() => setPreviewOpen(true)}
+        onQuickExport={(format) => handleQuickExport(format)}
+        onExportCalendarZip={(format) => void handleExportCalendarZip(format)}
+        onExportDocSlidesZip={(format) => void handleExportDocSlidesZip(format)}
+      />
 
-        {/* Zone 2: Clean single-line navigation links */}
-        <nav className="hidden sm:flex items-center gap-3 md:gap-6 text-xs md:text-sm font-medium min-w-0 overflow-x-auto studio-scroll">
-          {[
-            { id: 'gallery' as const, label: 'Galeri' },
-            { id: 'editor' as const, label: 'Editor' },
-            { id: 'bulk' as const, label: 'Cetak Massal' },
-            { id: 'portal' as const, label: 'Verifikasi QR' },
-          ].map((item) => (
-            <button
-              key={item.id}
-              onClick={() => setActiveTab(item.id)}
-              className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === item.id
-                  ? 'border-[#1F4E46] text-[#1F4E46]'
-                  : 'border-transparent text-[#5C5A54] hover:text-[#1B1B18]'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
-
-        {/* Zone 3: Single Primary Action */}
-        <div className="relative shrink-0" ref={exportMenuRef}>
-          <button
-            onClick={() => setExportMenuOpen((v) => !v)}
-            className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-medium bg-[#B84A39] text-[#FAF8F4] hover:bg-[#9c3d2f] transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-            Ekspor
-          </button>
-
-          {exportMenuOpen && (
-            <div className="absolute right-0 mt-1.5 w-64 bg-[#FAF8F4] border border-[#D8D2C7] shadow-lg py-1 z-50">
+      {/* Secondary Studio Toolbar (Editor only) — organized into clean segmented groups */}
+      {activeTab === 'editor' && (
+        <div className="relative z-20 shrink-0 bg-[#F3EFE8] border-b border-[#D8D2C7] px-3 md:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2">
+          {/* Left Cluster: Dokumen & Aksi Cepat */}
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0 max-w-full">
+            <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4] min-w-0">
+              <input
+                type="text"
+                value={projectName}
+                onChange={(e) => setProjectName(e.target.value)}
+                aria-label="Nama proyek"
+                className="px-2.5 h-full text-xs font-medium bg-white text-[#1B1B18] w-32 sm:w-40 md:w-44 min-w-[104px] truncate focus:outline-none focus:bg-[#FAF8F4]"
+              />
               <button
-                onClick={() => {
-                  setExportMenuOpen(false);
-                  setQuickEditOpen(true);
-                }}
-                className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white flex items-center gap-2 border-b border-[#E4DED4]"
+                onClick={handleSaveProject}
+                className="h-full flex items-center gap-1 px-2.5 text-xs font-medium bg-[#1F4E46] text-[#FAF8F4] hover:bg-[#173c36] whitespace-nowrap shrink-0 transition-colors"
+                title="Simpan desain"
               >
-                <Type className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
-                Isi Cepat Nama &amp; Teks
+                <Save className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
+                Simpan
               </button>
               <button
-                onClick={() => {
-                  setExportMenuOpen(false);
-                  setPreviewOpen(true);
-                }}
-                className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white flex items-center gap-2 border-b border-[#E4DED4]"
+                onClick={handleDuplicateCurrentDoc}
+                className="h-full px-2 text-[#5C5A54] hover:text-[#1F4E46] hover:bg-[#FAF8F4] shrink-0 transition-colors"
+                title="Salin / Duplikasi desain untuk nama lain"
+                aria-label="Duplikasi desain"
               >
-                <Eye className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
-                Pratinjau Hasil Cetak
-              </button>
-              <button
-                onClick={() => handleQuickExport('pdf')}
-                className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white flex items-center gap-2"
-              >
-                <Printer className="w-3.5 h-3.5 text-[#B84A39] shrink-0" strokeWidth={1.5} />
-                {calendarSlides.length > 1
-                  ? `Unduh PDF Setahun (${calendarSlides.length} Lembar)`
-                  : docSlides.length > 1
-                    ? `Unduh PDF Semua Slide (${docSlides.length} Hal.)`
-                    : 'Unduh PDF Siap Cetak'}
-              </button>
-              <button
-                onClick={() => handleQuickExport('png')}
-                className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white flex items-center gap-2"
-              >
-                <Download className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
-                {calendarSlides.length > 1
-                  ? 'Unduh Lembar Aktif (PNG)'
-                  : docSlides.length > 1
-                    ? 'Unduh Slide Aktif (PNG)'
-                    : 'Unduh Gambar PNG'}
-              </button>
-              <button
-                onClick={() => handleQuickExport('jpg')}
-                className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white flex items-center gap-2"
-              >
-                <Download className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
-                {calendarSlides.length > 1
-                  ? 'Unduh Lembar Aktif (JPG)'
-                  : docSlides.length > 1
-                    ? 'Unduh Slide Aktif (JPG)'
-                    : 'Unduh Gambar JPG'}
-              </button>
-              {calendarSlides.length > 1 && (
-                <>
-                  <button
-                    onClick={() => void handleExportCalendarZip('png')}
-                    className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white flex items-center gap-2"
-                  >
-                    <Download className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
-                    ZIP Semua Lembar (PNG)
-                  </button>
-                  <button
-                    onClick={() => void handleExportCalendarZip('jpg')}
-                    className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white flex items-center gap-2"
-                  >
-                    <Download className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
-                    ZIP Semua Lembar (JPG)
-                  </button>
-                </>
-              )}
-              {docSlides.length > 1 && calendarSlides.length <= 1 && (
-                <>
-                  <button
-                    onClick={() => void handleExportDocSlidesZip('png')}
-                    className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white flex items-center gap-2"
-                  >
-                    <Download className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
-                    ZIP Semua Slide (PNG)
-                  </button>
-                  <button
-                    onClick={() => void handleExportDocSlidesZip('jpg')}
-                    className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white flex items-center gap-2"
-                  >
-                    <Download className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
-                    ZIP Semua Slide (JPG)
-                  </button>
-                </>
-              )}
-              <button
-                onClick={() => {
-                  setExportMenuOpen(false);
-                  setActiveTab('bulk');
-                }}
-                className="w-full px-3.5 py-2 text-left text-xs text-[#1B1B18] hover:bg-white border-t border-[#E4DED4]"
-              >
-                Buka Cetak Massal (CSV/Excel)
+                <CopyPlus className="w-3.5 h-3.5" strokeWidth={1.5} />
               </button>
             </div>
-          )}
-        </div>
-      </header>
 
-      {/* Secondary Studio Toolbar (Editor only) — wraps cleanly into 2 tidy rows on narrow viewports */}
-      {activeTab === 'editor' && (
-        <div className="relative z-20 shrink-0 bg-[#F3EFE8] border-b border-[#D8D2C7] px-3 md:px-4 py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
-          {/* Group 1: Document name, Save, Duplicate, Quick Text Edit, Double-sided switcher */}
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full">
-            <input
-              type="text"
-              value={projectName}
-              onChange={(e) => setProjectName(e.target.value)}
-              aria-label="Nama proyek"
-              className="px-2 py-1 text-xs font-medium bg-white border border-[#D8D2C7] text-[#1B1B18] w-32 sm:w-40 md:w-44 min-w-[110px] max-w-full truncate focus:outline-none focus:border-[#1F4E46]"
-            />
-            <button
-              onClick={handleSaveProject}
-              className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-[#1F4E46] text-[#FAF8F4] hover:bg-[#173c36] whitespace-nowrap shrink-0"
-            >
-              <Save className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-              Simpan
-            </button>
-            <button
-              onClick={handleDuplicateCurrentDoc}
-              className="p-1.5 bg-white border border-[#D8D2C7] text-[#5C5A54] hover:text-[#1F4E46] hover:border-[#1F4E46] shrink-0"
-              title="Salin / Duplikasi desain untuk nama lain"
-              aria-label="Duplikasi desain"
-            >
-              <CopyPlus className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <button
-              onClick={() => setQuickEditOpen(true)}
-              className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-white border border-[#1F4E46] text-[#1F4E46] hover:bg-[#1F4E46] hover:text-[#FAF8F4] transition-colors whitespace-nowrap shrink-0"
-              title="Jalan pintas ganti nama & semua teks di dokumen"
-            >
-              <Type className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-              Isi Cepat
-            </button>
-            <button
-              onClick={() => setPreviewOpen(true)}
-              className="flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white border border-[#D8D2C7] text-[#1B1B18] hover:border-[#1F4E46] whitespace-nowrap shrink-0"
-              title="Pratinjau hasil cetak bersih tanpa garis bantu"
-            >
-              <Eye className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-              <span className="hidden lg:inline">Pratinjau</span>
-            </button>
-            <span className="hidden sm:block w-px h-4 bg-[#D8D2C7] shrink-0" />
+            <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4] shrink-0">
+              <button
+                onClick={() => setQuickEditOpen(true)}
+                className="h-full flex items-center gap-1 px-2.5 text-[11.5px] font-semibold text-[#1F4E46] hover:bg-[#1F4E46] hover:text-[#FAF8F4] transition-colors whitespace-nowrap shrink-0"
+                title="Jalan pintas ganti nama & semua teks di dokumen"
+              >
+                <Type className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
+                Isi Cepat
+              </button>
+              <button
+                onClick={() => setPreviewOpen(true)}
+                className="h-full flex items-center gap-1 px-2 text-[11.5px] font-medium text-[#1B1B18] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 transition-colors"
+                title="Pratinjau hasil cetak bersih tanpa garis bantu"
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0 text-[#5C5A54]" strokeWidth={1.5} />
+                <span className="hidden lg:inline">Pratinjau</span>
+              </button>
+            </div>
+
             {doc.doubleSided ? (
-              <div className="flex items-center border border-[#D8D2C7] bg-white p-0.5 shrink-0">
+              <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4] shrink-0">
                 <button
                   onClick={() => {
                     setActiveSide('front');
                     setSelectedId(null);
                   }}
-                  className={`px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                  className={`h-full px-2.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                     activeSide === 'front'
                       ? 'bg-[#1F4E46] text-[#FAF8F4]'
-                      : 'text-[#5C5A54] hover:text-[#1B1B18]'
+                      : 'text-[#5C5A54] hover:text-[#1B1B18] hover:bg-[#FAF8F4]'
                   }`}
                 >
                   Depan
@@ -1608,13 +1760,21 @@ export default function App() {
                     setActiveSide('back');
                     setSelectedId(null);
                   }}
-                  className={`px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                  className={`h-full px-2.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                     activeSide === 'back'
                       ? 'bg-[#1F4E46] text-[#FAF8F4]'
-                      : 'text-[#5C5A54] hover:text-[#1B1B18]'
+                      : 'text-[#5C5A54] hover:text-[#1B1B18] hover:bg-[#FAF8F4]'
                   }`}
                 >
                   Belakang
+                </button>
+                <button
+                  onClick={handleDeleteBackSide}
+                  className="h-full px-2 text-[#B84A39] hover:bg-[#B84A39]/10 whitespace-nowrap shrink-0 transition-colors flex items-center"
+                  title="Hapus sisi belakang (hanya sisi depan)"
+                  aria-label="Hapus sisi belakang"
+                >
+                  <Trash2 className="w-3 h-3" strokeWidth={1.65} />
                 </button>
               </div>
             ) : (
@@ -1624,7 +1784,7 @@ export default function App() {
                   setActiveSide('back');
                   setSelectedId(null);
                 }}
-                className="px-2 py-1 text-[11px] font-medium bg-white border border-[#D8D2C7] text-[#1F4E46] hover:border-[#1F4E46] whitespace-nowrap shrink-0"
+                className="h-7 px-2.5 text-[11px] font-medium bg-white border border-[#D8D2C7] text-[#1F4E46] hover:border-[#1F4E46] whitespace-nowrap shrink-0 transition-colors"
                 title="Aktifkan desain bolak-balik (2 sisi)"
               >
                 + 2 Sisi
@@ -1632,294 +1792,1288 @@ export default function App() {
             )}
           </div>
 
-          {/* Group 2: Quick Size, Theme, Align, History, Guides, Zoom, APK & Account */}
-          <div className="flex items-center gap-1 max-w-full overflow-x-auto sm:overflow-visible studio-scroll shrink-0">
-            <select
-              value={doc.spec.presetId}
-              onChange={(e) => handleApplyPreset(e.target.value)}
-              aria-label="Ganti ukuran cepat"
-              title="Ganti ukuran kertas / banner cepat"
-              className="hidden xl:block px-1.5 py-1 text-[11px] bg-white border border-[#D8D2C7] text-[#1B1B18] max-w-[132px] focus:outline-none focus:border-[#1F4E46] shrink-0"
-            >
-              {DOCUMENT_PRESETS.filter((p) => p.category === doc.spec.category).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            <div className="relative shrink-0" ref={themeMenuRef}>
-              <button
-                onClick={() => setThemeMenuOpen((v) => !v)}
-                className="p-1.5 text-[#1B1B18] hover:bg-white border border-transparent hover:border-[#D8D2C7] shrink-0"
-                title="Ganti tema warna cepat"
-                aria-label="Ganti tema warna"
+          {/* Right Cluster: Ukuran, Tema, Riwayat, Panduan Cetak, Zoom & Akun */}
+          <div className="flex items-center gap-1.5 max-w-full overflow-x-auto sm:overflow-visible studio-scroll shrink-0">
+            {/* Group: Desain Cepat */}
+            <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4] shrink-0">
+              <select
+                value={doc.spec.presetId}
+                onChange={(e) => handleApplyPreset(e.target.value)}
+                aria-label="Ganti ukuran cepat"
+                title="Ganti ukuran kertas / banner cepat"
+                className="hidden xl:block h-full px-2 text-[11px] bg-white text-[#1B1B18] max-w-[132px] focus:outline-none focus:bg-[#FAF8F4] shrink-0"
               >
-                <Palette className="w-3.5 h-3.5 text-[#1F4E46]" strokeWidth={1.5} />
+                {DOCUMENT_PRESETS.filter((p) => p.category === doc.spec.category).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <div className="relative h-full shrink-0" ref={themeMenuRef}>
+                <button
+                  onClick={() => setThemeMenuOpen((v) => !v)}
+                  className={`h-full px-2 flex items-center justify-center transition-colors ${
+                    themeMenuOpen ? 'bg-[#1F4E46]/10' : 'hover:bg-[#FAF8F4]'
+                  }`}
+                  title="Ganti tema warna cepat"
+                  aria-label="Ganti tema warna"
+                >
+                  <Palette className="w-3.5 h-3.5 text-[#1F4E46]" strokeWidth={1.6} />
+                </button>
+                {themeMenuOpen && (
+                  <div className="absolute right-0 mt-1.5 w-52 bg-[#FAF8F4] border border-[#D8D2C7] shadow-lg p-1.5 z-50 space-y-0.5 max-h-64 overflow-y-auto studio-scroll">
+                    <p className="px-2 py-1 text-[10px] font-semibold text-[#5C5A54] uppercase tracking-wider">
+                      Ganti Warna Cepat
+                    </p>
+                    {RICH_PALETTES.slice(0, 12).map((p, idx) => (
+                      <button
+                        key={p.label}
+                        onClick={() => handleApplyQuickPalette(idx)}
+                        className="w-full px-2 py-1.5 text-left text-[11px] text-[#1B1B18] hover:bg-white flex items-center gap-2"
+                      >
+                        <span className="flex items-center gap-0.5 shrink-0">
+                          <span
+                            className="w-3 h-3 border border-[#1B1B18]/15"
+                            style={{ backgroundColor: p.primary }}
+                          />
+                          <span
+                            className="w-2.5 h-3 border border-[#1B1B18]/15"
+                            style={{ backgroundColor: p.gold }}
+                          />
+                        </span>
+                        <span className="truncate">{p.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button
+                onClick={handleCenterSelected}
+                className="h-full px-2 text-[#1B1B18] hover:bg-[#FAF8F4] shrink-0 transition-colors"
+                title="Rata tengah horizontal elemen terpilih"
+                aria-label="Rata tengah horizontal"
+              >
+                <AlignCenterHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
               </button>
-              {themeMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-52 bg-[#FAF8F4] border border-[#D8D2C7] shadow-lg p-1.5 z-50 space-y-0.5 max-h-64 overflow-y-auto studio-scroll">
-                  <p className="px-2 py-1 text-[10px] font-semibold text-[#5C5A54] uppercase tracking-wider">
-                    Ganti Warna Cepat
-                  </p>
-                  {RICH_PALETTES.slice(0, 12).map((p, idx) => (
+            </div>
+
+            {/* Group: Riwayat */}
+            <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4] shrink-0">
+              <button
+                onClick={handleUndo}
+                disabled={past.length === 0}
+                className="h-full px-2 text-[#1B1B18] hover:bg-[#FAF8F4] disabled:opacity-30 shrink-0 transition-colors"
+                title="Undo (Ctrl+Z)"
+              >
+                <Undo2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+              <button
+                onClick={handleRedo}
+                disabled={future.length === 0}
+                className="h-full px-2 text-[#1B1B18] hover:bg-[#FAF8F4] disabled:opacity-30 shrink-0 transition-colors"
+                title="Redo (Ctrl+Y)"
+              >
+                <Redo2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+            </div>
+
+            {/* Group: Garis Bantu Cetak */}
+            <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4] shrink-0">
+              <button
+                onClick={() => setSnapToGrid((v) => !v)}
+                className={`h-full px-2 shrink-0 transition-colors ${
+                  snapToGrid
+                    ? 'bg-[#1F4E46] text-[#FAF8F4]'
+                    : 'text-[#5C5A54] hover:bg-[#FAF8F4] hover:text-[#1B1B18]'
+                }`}
+                title="Snap ke Grid"
+              >
+                <Grid className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+              <button
+                onClick={() => setShowBleed((v) => !v)}
+                className={`h-full px-2 shrink-0 transition-colors ${
+                  showBleed
+                    ? 'bg-[#B84A39] text-[#FAF8F4]'
+                    : 'text-[#5C5A54] hover:bg-[#FAF8F4] hover:text-[#1B1B18]'
+                }`}
+                title={`Bleed Margin ${doc.spec.bleedMm} mm`}
+              >
+                <Scissors className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+              <button
+                onClick={() => setShowSafeArea((v) => !v)}
+                className={`h-full px-2 shrink-0 transition-colors ${
+                  showSafeArea
+                    ? 'bg-[#1F4E46] text-[#FAF8F4]'
+                    : 'text-[#5C5A54] hover:bg-[#FAF8F4] hover:text-[#1B1B18]'
+                }`}
+                title="Batas Area Aman"
+              >
+                <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+              <button
+                onClick={() => setShowRulers((v) => !v)}
+                className={`h-full px-2 shrink-0 transition-colors ${
+                  showRulers
+                    ? 'bg-[#1F4E46] text-[#FAF8F4]'
+                    : 'text-[#5C5A54] hover:bg-[#FAF8F4] hover:text-[#1B1B18]'
+                }`}
+                title="Penggaris mm/cm & Garis Panduan Pintar"
+              >
+                <Ruler className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+            </div>
+
+            {/* Group: Zoom */}
+            <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4] shrink-0">
+              <button
+                onClick={() => setZoom((z) => Math.max(0.15, Number((z - 0.1).toFixed(2))))}
+                className="h-full px-1.5 text-[#1B1B18] hover:bg-[#FAF8F4] shrink-0 transition-colors"
+                title="Perkecil"
+              >
+                <ZoomOut className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+              <span className="px-1.5 text-[10.5px] font-mono tabular-nums w-11 text-center text-[#1B1B18] shrink-0 select-none">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.1).toFixed(2))))}
+                className="h-full px-1.5 text-[#1B1B18] hover:bg-[#FAF8F4] shrink-0 transition-colors"
+                title="Perbesar"
+              >
+                <ZoomIn className="w-3.5 h-3.5" strokeWidth={1.5} />
+              </button>
+            </div>
+
+            {/* Group: APK & Akun */}
+            <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4] shrink-0">
+              <button
+                onClick={() => {
+                  setAuthModalTab('apk');
+                  setAuthModalOpen(true);
+                }}
+                className="hidden md:flex h-full items-center gap-1 px-2 text-[11px] text-[#5C5A54] hover:text-[#1B1B18] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 transition-colors"
+                title="Panduan Build APK Android"
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+                APK
+              </button>
+              <button
+                onClick={() => {
+                  setAuthModalTab('account');
+                  setAuthModalOpen(true);
+                }}
+                className="h-full flex items-center gap-1 px-2 text-[11px] text-[#1B1B18] hover:bg-[#FAF8F4] whitespace-nowrap shrink-0 transition-colors"
+                title="Akun Admin / Mode Lokal"
+              >
+                <UserCircle2 className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
+                {auth.mode === 'authenticated' ? auth.user?.username : 'Lokal'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Top-Bar Quick Shortcuts: Fixed Main Menus | Contextual Tools | Right Layer Actions */}
+      {activeTab === 'editor' && (
+        <div className="relative z-20 shrink-0 bg-[#FAF8F4] border-b border-[#D8D2C7] px-3 md:px-4 py-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+          {/* Shortcut 1: Manual Layer Menu Dropdown */}
+          <div className="relative shrink-0" ref={layerMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setLayerMenuOpen((v) => !v);
+                setTextModelMenuOpen(false);
+                setDeleteMenuOpen(false);
+                setUploadMenuOpen(false);
+              }}
+              className="h-7 flex items-center gap-1 px-2.5 font-semibold bg-[#1F4E46] text-[#FAF8F4] hover:bg-[#173c36] whitespace-nowrap transition-colors"
+              title="Jalan pintas semua menu Tambah Layer Manual"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
+              Layer
+              <ChevronDown className="w-3 h-3 opacity-80 shrink-0" strokeWidth={1.75} />
+            </button>
+            {layerMenuOpen && (
+              <div className="absolute left-0 mt-1 w-72 bg-[#FAF8F4] border border-[#D8D2C7] shadow-xl p-2 z-50 space-y-2 max-h-[75vh] overflow-y-auto studio-scroll">
+                <div className="flex items-center justify-between border-b border-[#E4DED4] pb-1">
+                  <span className="text-[10px] font-semibold text-[#5C5A54] uppercase tracking-wider">
+                    Tambah Layer Manual
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLeftTab('layers');
+                      setLayerMenuOpen(false);
+                    }}
+                    className="text-[10px] text-[#1F4E46] font-medium hover:underline"
+                  >
+                    Panel Layers ({activeElements.length})
+                  </button>
+                </div>
+
+                {/* Text & Variables */}
+                <div className="space-y-1">
+                  <p className="text-[9.5px] font-semibold text-[#5C5A54] uppercase">Teks &amp; Variabel</p>
+                  <div className="grid grid-cols-2 gap-1">
                     <button
-                      key={p.label}
-                      onClick={() => handleApplyQuickPalette(idx)}
-                      className="w-full px-2 py-1.5 text-left text-[11px] text-[#1B1B18] hover:bg-white flex items-center gap-2"
+                      type="button"
+                      onClick={() => {
+                        handleAddText('heading');
+                        setLayerMenuOpen(false);
+                      }}
+                      className="px-2 py-1.5 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-left flex items-center gap-1.5"
                     >
-                      <span className="flex items-center gap-0.5 shrink-0">
-                        <span
-                          className="w-3 h-3 border border-[#1B1B18]/15"
-                          style={{ backgroundColor: p.primary }}
-                        />
-                        <span
-                          className="w-2.5 h-3 border border-[#1B1B18]/15"
-                          style={{ backgroundColor: p.gold }}
-                        />
+                      <Type className="w-3 h-3 text-[#1F4E46]" strokeWidth={1.5} />
+                      Judul Besar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddText('paragraph');
+                        setLayerMenuOpen(false);
+                      }}
+                      className="px-2 py-1.5 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-left flex items-center gap-1.5"
+                    >
+                      <Type className="w-3 h-3 text-[#5C5A54]" strokeWidth={1.5} />
+                      Paragraf
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {DYNAMIC_VARIABLES.map((v) => (
+                      <button
+                        key={v.key}
+                        type="button"
+                        onClick={() => {
+                          handleAddText('variable', v.token, v.label);
+                          setLayerMenuOpen(false);
+                        }}
+                        className="px-1.5 py-1 text-[10px] font-mono bg-white border border-[#D8D2C7] hover:border-[#1F4E46] hover:text-[#1F4E46] truncate"
+                        title={`Sisipkan ${v.label}`}
+                      >
+                        {v.token}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Media, Signature & QR */}
+                <div className="space-y-1">
+                  <p className="text-[9.5px] font-semibold text-[#5C5A54] uppercase">Gambar, TTD &amp; QR</p>
+                  <div className="grid grid-cols-2 gap-1">
+                    <label className="px-2 py-1.5 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-left flex items-center gap-1.5 cursor-pointer">
+                      <ImageIcon className="w-3 h-3 text-[#1F4E46]" strokeWidth={1.5} />
+                      Gambar
+                      <input
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => void handleTopBarImageUpload(e, false)}
+                      />
+                    </label>
+                    <label className="px-2 py-1.5 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-left flex items-center gap-1.5 cursor-pointer">
+                      <ImageIcon className="w-3 h-3 text-[#5C5A54]" strokeWidth={1.5} />
+                      Foto Latar
+                      <input
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => void handleTopBarImageUpload(e, true)}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLayerMenuOpen(false);
+                        setSignatureOpen(true);
+                      }}
+                      className="px-2 py-1.5 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-left flex items-center gap-1.5"
+                    >
+                      <PenTool className="w-3 h-3 text-[#1F4E46]" strokeWidth={1.5} />
+                      Tanda Tangan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddQr();
+                        setLayerMenuOpen(false);
+                      }}
+                      className="px-2 py-1.5 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-left flex items-center gap-1.5"
+                    >
+                      <QrCode className="w-3 h-3 text-[#1F4E46]" strokeWidth={1.5} />
+                      QR Code
+                    </button>
+                  </div>
+                </div>
+
+                {/* Shapes & Frames */}
+                <div className="space-y-1">
+                  <p className="text-[9.5px] font-semibold text-[#5C5A54] uppercase">Bentuk &amp; Bingkai</p>
+                  <div className="grid grid-cols-4 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddShape('rect');
+                        setLayerMenuOpen(false);
+                      }}
+                      className="py-1.5 px-1 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] flex flex-col items-center gap-0.5 text-[10px]"
+                    >
+                      <Square className="w-3 h-3 text-[#1F4E46]" strokeWidth={1.5} />
+                      Kotak
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddShape('circle');
+                        setLayerMenuOpen(false);
+                      }}
+                      className="py-1.5 px-1 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] flex flex-col items-center gap-0.5 text-[10px]"
+                    >
+                      <Circle className="w-3 h-3 text-[#1F4E46]" strokeWidth={1.5} />
+                      Bulat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddShape('line');
+                        setLayerMenuOpen(false);
+                      }}
+                      className="py-1.5 px-1 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] flex flex-col items-center gap-0.5 text-[10px]"
+                    >
+                      <Minus className="w-3 h-3 text-[#1F4E46]" strokeWidth={1.5} />
+                      Garis
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddShape('ribbon');
+                        setLayerMenuOpen(false);
+                      }}
+                      className="py-1.5 px-1 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] flex flex-col items-center gap-0.5 text-[10px]"
+                    >
+                      <Bookmark className="w-3 h-3 text-[#B84A39]" strokeWidth={1.5} />
+                      Pita
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[
+                      { id: 'classic-ornament' as const, label: 'Klasik' },
+                      { id: 'minimal-double' as const, label: 'Ganda' },
+                      { id: 'geometric-corners' as const, label: 'Geometris' },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          handleAddFrame(f.id);
+                          setLayerMenuOpen(false);
+                        }}
+                        className="px-1.5 py-1 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] flex items-center justify-center gap-1 text-[10px]"
+                      >
+                        <Frame className="w-3 h-3 text-[#1F4E46]" strokeWidth={1.5} />
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Tables & Calendar */}
+                <div className="space-y-1">
+                  <p className="text-[9.5px] font-semibold text-[#5C5A54] uppercase">Tabel, Kolom &amp; Kalender</p>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenExcelTableNew('grid')}
+                      className="px-2 py-1.5 font-semibold bg-[#1F4E46] text-[#FAF8F4] hover:bg-[#173c36] flex items-center gap-1.5"
+                    >
+                      <Table2 className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                      Tabel Excel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenExcelTableNew('columns')}
+                      className="px-2 py-1.5 font-semibold bg-white border border-[#1F4E46] text-[#1F4E46] hover:bg-[#1F4E46]/5 flex items-center gap-1.5"
+                    >
+                      <Columns3 className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                      Kotak Kolom
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddCalendar('desk');
+                        setLayerMenuOpen(false);
+                      }}
+                      className="col-span-2 px-2 py-1.5 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] flex items-center gap-1.5"
+                    >
+                      <Calendar className="w-3 h-3 text-[#B84A39]" strokeWidth={1.5} />
+                      Tabel Kalender Duduk
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStampModalState({ open: true, tab: 'stamp' });
+                        setLayerMenuOpen(false);
+                      }}
+                      className="px-2 py-1.5 bg-white border border-[#D8D2C7] hover:border-[#B84A39] text-[#B84A39] flex items-center gap-1.5 font-medium"
+                    >
+                      <Stamp className="w-3 h-3 shrink-0" strokeWidth={1.6} />
+                      Stempel Digital
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStampModalState({ open: true, tab: 'watermark' });
+                        setLayerMenuOpen(false);
+                      }}
+                      className="px-2 py-1.5 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-[#1F4E46] flex items-center gap-1.5 font-medium"
+                    >
+                      <Layers className="w-3 h-3 shrink-0" strokeWidth={1.6} />
+                      Watermark
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Shortcut 2: Model Pilihan Teks Dropdown */}
+          <div className="relative shrink-0" ref={textModelMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setTextModelMenuOpen((v) => !v);
+                setLayerMenuOpen(false);
+                setDeleteMenuOpen(false);
+                setUploadMenuOpen(false);
+              }}
+              className="h-7 flex items-center gap-1 px-2.5 font-medium bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-[#1B1B18] whitespace-nowrap transition-colors"
+              title="Jalan pintas pilihan model gaya teks"
+            >
+              <Type className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.75} />
+              Model Teks
+              <ChevronDown className="w-3 h-3 text-[#5C5A54] shrink-0" strokeWidth={1.75} />
+            </button>
+            {textModelMenuOpen && (
+              <div className="absolute left-0 mt-1 w-72 bg-[#FAF8F4] border border-[#D8D2C7] shadow-xl p-2 z-50 space-y-1.5 max-h-[75vh] overflow-y-auto studio-scroll">
+                <div className="flex items-center justify-between border-b border-[#E4DED4] pb-1">
+                  <span className="text-[10px] font-semibold text-[#5C5A54] uppercase tracking-wider">
+                    {selectedElement?.type === 'text'
+                      ? 'Terapkan / Sisipkan Model Teks'
+                      : 'Pilih Model Teks Siap Pakai'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1 pb-1 border-b border-[#E4DED4]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleAddText('heading');
+                      setTextModelMenuOpen(false);
+                    }}
+                    className="px-2 py-1 text-[11px] bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-left font-semibold"
+                  >
+                    + Judul Besar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleAddText('paragraph');
+                      setTextModelMenuOpen(false);
+                    }}
+                    className="px-2 py-1 text-[11px] bg-white border border-[#D8D2C7] hover:border-[#1F4E46] text-left"
+                  >
+                    + Paragraf
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  {TEXT_STYLE_PRESETS.map((tp) => (
+                    <div
+                      key={tp.id}
+                      className="flex items-stretch bg-white border border-[#D8D2C7] hover:border-[#1F4E46] transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleApplyOrInsertTextPreset(tp, false)}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-left"
+                        title={
+                          selectedElement?.type === 'text'
+                            ? `Terapkan gaya "${tp.label}" ke teks terpilih`
+                            : `Sisipkan "${tp.label}"`
+                        }
+                      >
+                        <div
+                          className="truncate leading-tight"
+                          style={{
+                            fontFamily: tp.fontFamily,
+                            fontWeight: tp.fontWeight,
+                            fontStyle: tp.fontStyle,
+                            fontSize: tp.id === 'script-name' ? 16 : 12.5,
+                            color: tp.color,
+                            letterSpacing: `${Math.min(0.12, (tp.letterSpacing || 0) / 1000)}em`,
+                            textDecoration: tp.underline ? 'underline' : 'none',
+                          }}
+                        >
+                          {tp.preview}
+                        </div>
+                        <div className="text-[9.5px] text-[#5C5A54] truncate">
+                          {tp.label}
+                          {selectedElement?.type === 'text' ? ' · Terapkan' : ''}
+                        </div>
+                      </button>
+                      {selectedElement?.type === 'text' && (
+                        <button
+                          type="button"
+                          onClick={() => handleApplyOrInsertTextPreset(tp, true)}
+                          className="px-2 border-l border-[#E4DED4] text-[#1F4E46] hover:bg-[#1F4E46]/10 flex items-center"
+                          title={`Sisipkan "${tp.label}" sebagai teks baru`}
+                        >
+                          <Plus className="w-3.5 h-3.5" strokeWidth={2} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Shortcut 3: Direct Excel-like Unlimited Table & Columns Button */}
+          <button
+            type="button"
+            onClick={() =>
+              selectedElement?.type === 'table'
+                ? handleOpenExcelTableEdit(selectedElement)
+                : handleOpenExcelTableNew('grid')
+            }
+            className={`h-7 flex items-center gap-1 px-2.5 font-medium border whitespace-nowrap shrink-0 transition-colors ${
+              selectedElement?.type === 'table'
+                ? 'bg-[#B84A39] text-[#FAF8F4] border-[#B84A39] hover:bg-[#9c3d2f]'
+                : 'bg-white border-[#D8D2C7] text-[#1B1B18] hover:border-[#1F4E46]'
+            }`}
+            title="Buka editor tabel & kolom ala Excel (baris, kolom, dan jumlah tabel tak terbatas)"
+          >
+            <Table2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
+            {selectedElement?.type === 'table' ? 'Edit Tabel Excel' : 'Tabel Excel'}
+          </button>
+
+          {/* Shortcut 3a: Stempel Digital & Watermark */}
+          <button
+            type="button"
+            onClick={() => {
+              setLayerMenuOpen(false);
+              setTextModelMenuOpen(false);
+              setDeleteMenuOpen(false);
+              setUploadMenuOpen(false);
+              setStampModalState({ open: true, tab: 'stamp' });
+            }}
+            className="h-7 flex items-center gap-1 px-2.5 font-medium border whitespace-nowrap shrink-0 bg-white border-[#D8D2C7] text-[#1B1B18] hover:border-[#1F4E46] transition-colors"
+            title="Buat stempel digital atau watermark otomatis (tanpa AI)"
+          >
+            <Stamp className="w-3.5 h-3.5 shrink-0 text-[#B84A39]" strokeWidth={1.6} />
+            Stempel
+          </button>
+
+          {/* Shortcut 3a-2: Direct Upload Split Button & Menu */}
+          <div className="relative shrink-0 flex items-center" ref={uploadMenuRef}>
+            <input
+              ref={topUploadNormalRef}
+              type="file"
+              accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => void handleTopMenuUpload(e, false)}
+            />
+            <input
+              ref={topUploadBgRef}
+              type="file"
+              accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => void handleTopMenuUpload(e, true)}
+            />
+            <div className="flex items-center h-7 border border-[#D8D2C7] bg-white divide-x divide-[#E4DED4]">
+              <button
+                type="button"
+                disabled={topUploading}
+                onClick={() => {
+                  setLayerMenuOpen(false);
+                  setTextModelMenuOpen(false);
+                  setDeleteMenuOpen(false);
+                  setUploadMenuOpen(false);
+                  topUploadNormalRef.current?.click();
+                }}
+                className="h-full flex items-center gap-1 px-2.5 font-medium text-[#1B1B18] hover:bg-[#FAF8F4] hover:text-[#1F4E46] disabled:opacity-50 whitespace-nowrap transition-colors"
+                title="Upload gambar atau logo langsung dari perangkat (JPG, JPEG, PNG, WEBP)"
+              >
+                {topUploading ? (
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-[#1F4E46]" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5 shrink-0 text-[#1F4E46]" strokeWidth={1.65} />
+                )}
+                {topUploading ? 'Mengunggah...' : 'Upload'}
+              </button>
+              <button
+                type="button"
+                disabled={topUploading}
+                onClick={() => {
+                  setUploadMenuOpen((v) => !v);
+                  setLayerMenuOpen(false);
+                  setTextModelMenuOpen(false);
+                  setDeleteMenuOpen(false);
+                }}
+                className={`h-full px-1.5 flex items-center transition-colors disabled:opacity-50 ${
+                  uploadMenuOpen
+                    ? 'bg-[#1F4E46] text-[#FAF8F4]'
+                    : 'text-[#5C5A54] hover:bg-[#FAF8F4] hover:text-[#1B1B18]'
+                }`}
+                title="Pilihan upload lainnya"
+                aria-label="Pilihan upload lainnya"
+              >
+                <ChevronDown className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+              </button>
+            </div>
+            {uploadMenuOpen && (
+              <div className="absolute left-0 top-full mt-1 w-56 bg-[#FAF8F4] border border-[#D8D2C7] shadow-xl p-1.5 z-50 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    topUploadNormalRef.current?.click();
+                    setUploadMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-2 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] flex items-start gap-2 transition-colors"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-[#1F4E46] mt-0.5 shrink-0" strokeWidth={1.65} />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-[#1B1B18]">Upload Gambar / Logo</div>
+                    <div className="text-[9.5px] text-[#5C5A54]">Sisipkan di tengah kanvas</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    topUploadBgRef.current?.click();
+                    setUploadMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-2 bg-white border border-[#D8D2C7] hover:border-[#1F4E46] flex items-start gap-2 transition-colors"
+                >
+                  <Maximize2 className="w-3.5 h-3.5 text-[#1F4E46] mt-0.5 shrink-0" strokeWidth={1.65} />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-[#1B1B18]">Upload sebagai Background</div>
+                    <div className="text-[9.5px] text-[#5C5A54]">Pas memenuhi 1 lembar penuh</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadMenuOpen(false);
+                    setSignatureOpen(true);
+                  }}
+                  className="w-full text-left px-2.5 py-2 bg-white border border-[#D8D2C7] hover:border-[#B84A39] flex items-start gap-2 transition-colors"
+                >
+                  <PenTool className="w-3.5 h-3.5 text-[#B84A39] mt-0.5 shrink-0" strokeWidth={1.65} />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-[#1B1B18]">Gambar / Upload TTD</div>
+                    <div className="text-[9.5px] text-[#5C5A54]">Gores langsung atau impor PNG</div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Shortcut 3b: Direct Delete Menu Dropdown (no need to open Layers panel) */}
+          <div className="relative shrink-0" ref={deleteMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteMenuOpen((v) => !v);
+                setLayerMenuOpen(false);
+                setTextModelMenuOpen(false);
+                setUploadMenuOpen(false);
+                setConfirmBulkDelete(false);
+              }}
+              className={`h-7 flex items-center gap-1 px-2.5 font-medium border whitespace-nowrap transition-colors ${
+                deleteMenuOpen
+                  ? 'bg-[#B84A39] text-[#FAF8F4] border-[#B84A39]'
+                  : 'bg-white border-[#D8D2C7] text-[#B84A39] hover:border-[#B84A39] hover:bg-[#B84A39]/5'
+              }`}
+              title="Hapus teks, gambar, bentuk, tabel, atau elemen lain langsung dari menu atas tanpa buka panel Layer"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.65} />
+              Hapus
+              <ChevronDown className="w-3 h-3 opacity-80 shrink-0" strokeWidth={1.75} />
+            </button>
+            {deleteMenuOpen && (() => {
+              const matchesFilter = (el: StudioElement, filter: typeof deleteMenuFilter) => {
+                if (filter === 'all') return true;
+                if (filter === 'text') return el.type === 'text';
+                if (filter === 'media') return el.type === 'image' || el.type === 'signature';
+                if (filter === 'shape') return el.type === 'shape' || el.type === 'frame';
+                return el.type === 'table' || el.type === 'calendar' || el.type === 'qr';
+              };
+              const counts = {
+                all: activeElements.length,
+                text: activeElements.filter((el) => matchesFilter(el, 'text')).length,
+                media: activeElements.filter((el) => matchesFilter(el, 'media')).length,
+                shape: activeElements.filter((el) => matchesFilter(el, 'shape')).length,
+                other: activeElements.filter((el) => matchesFilter(el, 'other')).length,
+              };
+              const q = deleteMenuQuery.trim().toLowerCase();
+              const filteredEls = [...activeElements]
+                .reverse()
+                .filter((el) => matchesFilter(el, deleteMenuFilter))
+                .filter((el) => {
+                  if (!q) return true;
+                  return (
+                    el.name.toLowerCase().includes(q) ||
+                    (el.text || '').toLowerCase().includes(q)
+                  );
+                });
+              const bulkIds = filteredEls.map((el) => el.id);
+              const filterLabel =
+                deleteMenuFilter === 'text'
+                  ? 'teks'
+                  : deleteMenuFilter === 'media'
+                    ? 'gambar/TTD'
+                    : deleteMenuFilter === 'shape'
+                      ? 'bentuk/bingkai'
+                      : deleteMenuFilter === 'other'
+                        ? 'tabel/kalender/QR'
+                        : 'elemen';
+              const renderTypeIcon = (type: StudioElement['type']) => {
+                switch (type) {
+                  case 'text':
+                    return <Type className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.6} />;
+                  case 'image':
+                    return <ImageIcon className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.6} />;
+                  case 'signature':
+                    return <PenTool className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.6} />;
+                  case 'frame':
+                    return <Frame className="w-3.5 h-3.5 text-[#B84A39] shrink-0" strokeWidth={1.6} />;
+                  case 'shape':
+                    return <Square className="w-3.5 h-3.5 text-[#5C5A54] shrink-0" strokeWidth={1.6} />;
+                  case 'table':
+                    return <Table2 className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.6} />;
+                  case 'calendar':
+                    return <Calendar className="w-3.5 h-3.5 text-[#B84A39] shrink-0" strokeWidth={1.6} />;
+                  case 'qr':
+                    return <QrCode className="w-3.5 h-3.5 text-[#1B1B18] shrink-0" strokeWidth={1.6} />;
+                  default:
+                    return <Layers className="w-3.5 h-3.5 text-[#5C5A54] shrink-0" strokeWidth={1.6} />;
+                }
+              };
+
+              return (
+                <div className="absolute left-0 mt-1 w-80 max-w-[calc(100vw-24px)] bg-[#FAF8F4] border border-[#D8D2C7] shadow-xl p-2 z-50 space-y-2 max-h-[75vh] flex flex-col">
+                  <div className="flex items-center justify-between border-b border-[#E4DED4] pb-1 shrink-0">
+                    <span className="text-[10px] font-semibold text-[#5C5A54] uppercase tracking-wider">
+                      Hapus Elemen Langsung ({activeElements.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteMenuOpen(false)}
+                      className="text-[#5C5A54] hover:text-[#1B1B18] p-0.5"
+                      aria-label="Tutup menu hapus"
+                    >
+                      <X className="w-3 h-3" strokeWidth={1.8} />
+                    </button>
+                  </div>
+
+                  {selectedElement && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const label = selectedElement.text
+                          ? selectedElement.text.slice(0, 26)
+                          : selectedElement.name;
+                        handleDeleteElement(selectedElement.id);
+                        notify(`"${label}" dihapus (Ctrl+Z untuk batalkan).`);
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-semibold bg-[#B84A39] text-[#FAF8F4] hover:bg-[#9c3d2f] shrink-0"
+                    >
+                      <span className="truncate flex items-center gap-1.5 min-w-0">
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                        Hapus Terpilih: {selectedElement.name}
                       </span>
-                      <span className="truncate">{p.label}</span>
+                    </button>
+                  )}
+
+                  {/* Category tabs */}
+                  <div className="flex items-center gap-1 flex-wrap shrink-0">
+                    {(
+                      [
+                        { id: 'all', label: `Semua (${counts.all})` },
+                        { id: 'text', label: `Teks (${counts.text})` },
+                        { id: 'media', label: `Gambar (${counts.media})` },
+                        { id: 'shape', label: `Bentuk (${counts.shape})` },
+                        ...(counts.other > 0 ? [{ id: 'other', label: `Lain (${counts.other})` }] : []),
+                      ] as Array<{ id: typeof deleteMenuFilter; label: string }>
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setDeleteMenuFilter(tab.id);
+                          setConfirmBulkDelete(false);
+                        }}
+                        className={`px-1.5 py-0.5 text-[10px] font-medium border transition-colors ${
+                          deleteMenuFilter === tab.id
+                            ? 'bg-[#1F4E46] text-[#FAF8F4] border-[#1F4E46]'
+                            : 'bg-white text-[#5C5A54] border-[#D8D2C7] hover:border-[#1F4E46]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {activeElements.length > 6 && (
+                    <input
+                      type="text"
+                      value={deleteMenuQuery}
+                      onChange={(e) => {
+                        setDeleteMenuQuery(e.target.value);
+                        setConfirmBulkDelete(false);
+                      }}
+                      placeholder="Cari nama atau isi teks..."
+                      className="w-full px-2 py-1 text-[11px] bg-white border border-[#D8D2C7] focus:outline-none focus:border-[#1F4E46] shrink-0"
+                    />
+                  )}
+
+                  {/* Direct list of elements with 1-click delete */}
+                  <div className="overflow-y-auto studio-scroll space-y-1 min-h-0 max-h-64 pr-0.5">
+                    {filteredEls.length === 0 ? (
+                      <p className="text-[11px] text-[#5C5A54] text-center py-4">
+                        Tidak ada elemen pada filter ini.
+                      </p>
+                    ) : (
+                      filteredEls.map((el) => {
+                        const isSel = selectedId === el.id;
+                        const textSnippet =
+                          el.type === 'text' && el.text
+                            ? el.text.replace(/\s+/g, ' ').trim()
+                            : '';
+                        return (
+                          <div
+                            key={el.id}
+                            className={`flex items-center gap-1.5 px-2 py-1.5 border transition-colors ${
+                              isSel
+                                ? 'bg-[#1F4E46]/10 border-[#1F4E46]'
+                                : 'bg-white border-[#D8D2C7] hover:border-[#1F4E46]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedId(el.id)}
+                              className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                              title="Klik untuk menyorot elemen di kanvas"
+                            >
+                              {renderTypeIcon(el.type)}
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[11px] font-medium text-[#1B1B18] truncate leading-tight">
+                                  {el.name}
+                                </div>
+                                {textSnippet && (
+                                  <div className="text-[9.5px] text-[#5C5A54] truncate leading-tight">
+                                    “{textSnippet}”
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleDeleteElement(el.id);
+                                notify(
+                                  `"${textSnippet ? textSnippet.slice(0, 24) : el.name}" dihapus (Ctrl+Z untuk batalkan).`
+                                );
+                              }}
+                              className="p-1.5 text-[#B84A39] hover:bg-[#B84A39] hover:text-[#FAF8F4] border border-[#B84A39]/30 transition-colors shrink-0"
+                              title={`Hapus "${el.name}"`}
+                              aria-label={`Hapus ${el.name}`}
+                            >
+                              <Trash2 className="w-3 h-3" strokeWidth={1.75} />
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Safe 2-step bulk delete footer */}
+                  {bulkIds.length > 1 && (
+                    <div className="pt-1.5 border-t border-[#E4DED4] shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!confirmBulkDelete) {
+                            setConfirmBulkDelete(true);
+                            return;
+                          }
+                          handleBulkDeleteIds(bulkIds, filterLabel);
+                        }}
+                        className={`w-full px-2.5 py-1.5 text-[10.5px] font-semibold border transition-colors ${
+                          confirmBulkDelete
+                            ? 'bg-[#B84A39] text-[#FAF8F4] border-[#B84A39]'
+                            : 'bg-white text-[#B84A39] border-[#B84A39]/40 hover:bg-[#B84A39]/5'
+                        }`}
+                      >
+                        {confirmBulkDelete
+                          ? `Yakin? Klik lagi untuk hapus ${bulkIds.length} ${filterLabel}`
+                          : `Hapus semua ${filterLabel} yang tampil (${bulkIds.length})`}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Contextual Middle Area: Hapus BG (image/sig), Text Format Controls, or Quick-Add Strip */}
+          <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto studio-scroll">
+            {selectedElement &&
+              (selectedElement.type === 'image' || selectedElement.type === 'signature') &&
+              selectedElement.src && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setRemoveBgTargetId(selectedElement.id)}
+                    className="h-7 flex items-center gap-1 px-2.5 font-medium border whitespace-nowrap shrink-0 bg-[#1F4E46] text-[#FAF8F4] border-[#1F4E46] hover:bg-[#173b35] transition-colors"
+                    title="Hapus background polos (bisa pilih beberapa warna sekaligus, tanpa AI)"
+                  >
+                    <Eraser className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
+                    Hapus BG
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCropFilterTargetId(selectedElement.id)}
+                    className="h-7 flex items-center gap-1 px-2.5 font-medium border whitespace-nowrap shrink-0 bg-white text-[#1F4E46] border-[#1F4E46] hover:bg-[#1F4E46]/5 transition-colors"
+                    title="Crop bentuk (persegi/bulat/oval) dan atur filter gambar tanpa AI"
+                  >
+                    <Crop className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
+                    Crop &amp; Filter
+                  </button>
+                </div>
+              )}
+
+            {selectedElement && selectedElement.type === 'text' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4]">
+                  <select
+                    value={selectedElement.fontFamily || '"Plus Jakarta Sans", system-ui, sans-serif'}
+                    onChange={(e) =>
+                      handleUpdateElement(selectedElement.id, { fontFamily: e.target.value }, true)
+                    }
+                    aria-label="Font cepat"
+                    className="h-full px-2 text-[11px] bg-white text-[#1B1B18] max-w-[132px] focus:outline-none"
+                  >
+                    {DOCUMENT_FONTS.map((f) => (
+                      <option key={f.label} value={f.value}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={5}
+                    max={400}
+                    step={1}
+                    value={selectedElement.fontSize || 14}
+                    onChange={(e) =>
+                      handleUpdateElement(
+                        selectedElement.id,
+                        { fontSize: Math.max(5, Number(e.target.value) || 14) },
+                        true
+                      )
+                    }
+                    aria-label="Ukuran font cepat"
+                    title="Ukuran teks (pt)"
+                    className="w-12 h-full px-1.5 text-[11px] font-mono tabular-nums bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateElement(
+                        selectedElement.id,
+                        {
+                          fontWeight:
+                            selectedElement.fontWeight === 'bold' || selectedElement.fontWeight === '700'
+                              ? 'normal'
+                              : '700',
+                        },
+                        true
+                      )
+                    }
+                    className={`h-full px-2 transition-colors ${
+                      selectedElement.fontWeight === 'bold' || selectedElement.fontWeight === '700'
+                        ? 'bg-[#1F4E46] text-white'
+                        : 'hover:bg-[#FAF8F4]'
+                    }`}
+                    title="Tebal (Bold)"
+                  >
+                    <Bold className="w-3 h-3" strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateElement(
+                        selectedElement.id,
+                        { fontStyle: selectedElement.fontStyle === 'italic' ? 'normal' : 'italic' },
+                        true
+                      )
+                    }
+                    className={`h-full px-2 transition-colors ${
+                      selectedElement.fontStyle === 'italic'
+                        ? 'bg-[#1F4E46] text-white'
+                        : 'hover:bg-[#FAF8F4]'
+                    }`}
+                    title="Miring (Italic)"
+                  >
+                    <Italic className="w-3 h-3" strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateElement(
+                        selectedElement.id,
+                        { underline: !selectedElement.underline },
+                        true
+                      )
+                    }
+                    className={`h-full px-2 transition-colors ${
+                      selectedElement.underline
+                        ? 'bg-[#1F4E46] text-white'
+                        : 'hover:bg-[#FAF8F4]'
+                    }`}
+                    title="Garis Bawah (Underline)"
+                  >
+                    <Underline className="w-3 h-3" strokeWidth={1.75} />
+                  </button>
+                </div>
+
+                <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4]">
+                  {[
+                    { a: 'left' as const, icon: AlignLeft, t: 'Rata Kiri' },
+                    { a: 'center' as const, icon: AlignCenter, t: 'Rata Tengah' },
+                    { a: 'right' as const, icon: AlignRight, t: 'Rata Kanan' },
+                  ].map(({ a, icon: Icon, t }) => (
+                    <button
+                      key={a}
+                      type="button"
+                      onClick={() => handleUpdateElement(selectedElement.id, { textAlign: a }, true)}
+                      className={`h-full px-2 transition-colors ${
+                        selectedElement.textAlign === a
+                          ? 'bg-[#1F4E46] text-white'
+                          : 'hover:bg-[#FAF8F4]'
+                      }`}
+                      title={t}
+                    >
+                      <Icon className="w-3 h-3" strokeWidth={1.75} />
                     </button>
                   ))}
                 </div>
-              )}
-            </div>
-            <button
-              onClick={handleCenterSelected}
-              className="p-1.5 text-[#1B1B18] hover:bg-white border border-transparent hover:border-[#D8D2C7] shrink-0"
-              title="Rata tengah horizontal elemen terpilih"
-              aria-label="Rata tengah horizontal"
-            >
-              <AlignCenterHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <span className="w-px h-4 bg-[#D8D2C7] mx-0.5 shrink-0" />
-            <button
-              onClick={handleUndo}
-              disabled={past.length === 0}
-              className="p-1.5 text-[#1B1B18] hover:bg-white border border-transparent hover:border-[#D8D2C7] disabled:opacity-35 shrink-0"
-              title="Undo (Ctrl+Z)"
-            >
-              <Undo2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <button
-              onClick={handleRedo}
-              disabled={future.length === 0}
-              className="p-1.5 text-[#1B1B18] hover:bg-white border border-transparent hover:border-[#D8D2C7] disabled:opacity-35 shrink-0"
-              title="Redo (Ctrl+Y)"
-            >
-              <Redo2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <span className="w-px h-4 bg-[#D8D2C7] mx-1 shrink-0" />
-            <button
-              onClick={() => setSnapToGrid((v) => !v)}
-              className={`p-1.5 border shrink-0 ${
-                snapToGrid
-                  ? 'bg-[#1F4E46] text-[#FAF8F4] border-[#1F4E46]'
-                  : 'text-[#5C5A54] border-transparent hover:bg-white'
-              }`}
-              title="Snap ke Grid"
-            >
-              <Grid className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <button
-              onClick={() => setShowBleed((v) => !v)}
-              className={`p-1.5 border shrink-0 ${
-                showBleed
-                  ? 'bg-[#B84A39] text-[#FAF8F4] border-[#B84A39]'
-                  : 'text-[#5C5A54] border-transparent hover:bg-white'
-              }`}
-              title={`Bleed Margin ${doc.spec.bleedMm} mm`}
-            >
-              <Scissors className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <button
-              onClick={() => setShowSafeArea((v) => !v)}
-              className={`p-1.5 border shrink-0 ${
-                showSafeArea
-                  ? 'bg-[#1F4E46] text-[#FAF8F4] border-[#1F4E46]'
-                  : 'text-[#5C5A54] border-transparent hover:bg-white'
-              }`}
-              title="Batas Area Aman"
-            >
-              <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <span className="w-px h-4 bg-[#D8D2C7] mx-1 shrink-0" />
-            <button
-              onClick={() => setZoom((z) => Math.max(0.15, Number((z - 0.1).toFixed(2))))}
-              className="p-1.5 text-[#1B1B18] hover:bg-white shrink-0"
-              title="Perkecil"
-            >
-              <ZoomOut className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <span className="text-[11px] font-mono tabular-nums w-11 text-center text-[#1B1B18] shrink-0">
-              {Math.round(zoom * 100)}%
-            </span>
-            <button
-              onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.1).toFixed(2))))}
-              className="p-1.5 text-[#1B1B18] hover:bg-white shrink-0"
-              title="Perbesar"
-            >
-              <ZoomIn className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-            <span className="w-px h-4 bg-[#D8D2C7] mx-1 shrink-0" />
-            <button
-              onClick={() => {
-                setAuthModalTab('apk');
-                setAuthModalOpen(true);
-              }}
-              className="hidden md:flex items-center gap-1 px-2 py-1 text-[11px] text-[#5C5A54] hover:text-[#1B1B18] hover:bg-white whitespace-nowrap shrink-0"
-              title="Panduan Build APK Android"
-            >
-              <Smartphone className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-              APK
-            </button>
-            <button
-              onClick={() => {
-                setAuthModalTab('account');
-                setAuthModalOpen(true);
-              }}
-              className="flex items-center gap-1 px-2 py-1 text-[11px] text-[#1B1B18] hover:bg-white whitespace-nowrap shrink-0"
-              title="Akun Admin / Mode Lokal"
-            >
-              <UserCircle2 className="w-3.5 h-3.5 text-[#1F4E46] shrink-0" strokeWidth={1.5} />
-              {auth.mode === 'authenticated' ? auth.user?.username : 'Lokal'}
-            </button>
-          </div>
-        </div>
-      )}
 
-      {/* Calendar Full-Year Slide Bar (Januari – Desember) */}
-      {activeTab === 'editor' && calendarSlides.length > 1 && (
-        <div className="relative z-10 shrink-0 bg-[#FAF8F4] border-b border-[#D8D2C7] px-3 md:px-4 py-1.5 flex items-center gap-1.5 overflow-x-auto studio-scroll">
-          <span className="text-[11px] font-semibold text-[#1B1B18] whitespace-nowrap shrink-0 mr-1">
-            Lembar {activeCalConfig?.year ?? 2027} (Jan–Des):
-          </span>
-          <button
-            onClick={() => {
-              const prevSlide = calendarSlides[Math.max(0, activeSlideIndex - 1)];
-              if (prevSlide) handleSelectCalendarSlide(prevSlide.startMonth);
-            }}
-            disabled={activeSlideIndex <= 0}
-            className="p-1 border border-[#D8D2C7] bg-white text-[#1B1B18] hover:border-[#1F4E46] disabled:opacity-35 shrink-0"
-            title="Lembar sebelumnya"
-            aria-label="Lembar sebelumnya"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </button>
-          <div className="flex items-center gap-1 shrink-0">
-            {calendarSlides.map((sl) => {
-              const isActive = sl.startMonth === activeCalMonth;
-              return (
-                <button
-                  key={sl.startMonth}
-                  onClick={() => handleSelectCalendarSlide(sl.startMonth)}
-                  className={`px-2 py-1 text-[11px] font-mono border whitespace-nowrap shrink-0 transition-colors ${
-                    isActive
-                      ? 'bg-[#1F4E46] text-[#FAF8F4] border-[#1F4E46] font-semibold'
-                      : 'bg-white text-[#5C5A54] border-[#D8D2C7] hover:border-[#1F4E46] hover:text-[#1B1B18]'
-                  }`}
-                  title={`Lembar ${sl.index + 1}: ${sl.label}`}
-                >
-                  {sl.index + 1} {sl.shortLabel}
-                </button>
-              );
-            })}
-          </div>
-          <button
-            onClick={() => {
-              const nextSlide = calendarSlides[Math.min(calendarSlides.length - 1, activeSlideIndex + 1)];
-              if (nextSlide) handleSelectCalendarSlide(nextSlide.startMonth);
-            }}
-            disabled={activeSlideIndex >= calendarSlides.length - 1}
-            className="p-1 border border-[#D8D2C7] bg-white text-[#1B1B18] hover:border-[#1F4E46] disabled:opacity-35 shrink-0"
-            title="Lembar berikutnya"
-            aria-label="Lembar berikutnya"
-          >
-            <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </button>
-          <span className="ml-auto hidden lg:inline text-[10px] font-mono text-[#5C5A54] whitespace-nowrap shrink-0 pl-2">
-            {calendarSlides[activeSlideIndex]?.label} · Ekspor PDF otomatis {calendarSlides.length} hal.
-          </span>
-        </div>
-      )}
-
-      {/* Flyer / Multi-Slide Document Bar */}
-      {activeTab === 'editor' &&
-        calendarSlides.length <= 1 &&
-        (doc.spec.category === 'flyer' || docSlides.length > 0) && (
-          <div className="relative z-10 shrink-0 bg-[#FAF8F4] border-b border-[#D8D2C7] px-3 md:px-4 py-1.5 flex items-center gap-1.5 overflow-x-auto studio-scroll">
-            <span className="text-[11px] font-semibold text-[#1B1B18] whitespace-nowrap shrink-0 mr-1">
-              Slide ({Math.max(1, docSlides.length)}):
-            </span>
-            <div className="flex items-center gap-1 shrink-0">
-              {(docSlides.length > 0
-                ? docSlides
-                : [{ id: 'single-1', name: 'Slide 1', elements: doc.elements }]
-              ).map((sl, idx) => {
-                const isActive = idx === safeFlyerSlideIdx;
-                return (
-                  <button
-                    key={sl.id}
-                    type="button"
-                    onClick={() => handleSwitchFlyerSlide(idx)}
-                    className={`px-2.5 py-1 text-[11px] font-mono border whitespace-nowrap shrink-0 transition-colors ${
-                      isActive
-                        ? 'bg-[#1F4E46] text-[#FAF8F4] border-[#1F4E46] font-semibold'
-                        : 'bg-white text-[#5C5A54] border-[#D8D2C7] hover:border-[#1F4E46] hover:text-[#1B1B18]'
-                    }`}
-                  >
-                    {sl.name || `Slide ${idx + 1}`}
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              onClick={handleAddFlyerSlide}
-              className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white border border-[#1F4E46] text-[#1F4E46] hover:bg-[#1F4E46] hover:text-[#FAF8F4] whitespace-nowrap shrink-0 transition-colors"
-              title="Tambah slide baru ke Flyer ini"
-            >
-              <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-              Tambah Slide
-            </button>
-            <button
-              type="button"
-              onClick={handleDuplicateFlyerSlide}
-              className="flex items-center gap-1 px-2 py-1 text-[11px] bg-white border border-[#D8D2C7] text-[#5C5A54] hover:border-[#1F4E46] hover:text-[#1B1B18] whitespace-nowrap shrink-0"
-              title="Duplikasi slide aktif"
-            >
-              <Copy className="w-3 h-3" strokeWidth={1.5} />
-              <span className="hidden sm:inline">Duplikasi</span>
-            </button>
-            {docSlides.length > 1 && (
-              <button
-                type="button"
-                onClick={() => handleDeleteFlyerSlide(safeFlyerSlideIdx)}
-                className="flex items-center gap-1 px-2 py-1 text-[11px] bg-white border border-[#D8D2C7] text-[#5C5A54] hover:border-[#B84A39] hover:text-[#B84A39] whitespace-nowrap shrink-0"
-                title="Hapus slide aktif"
-              >
-                <Trash2 className="w-3 h-3" strokeWidth={1.5} />
-                <span className="hidden sm:inline">Hapus</span>
-              </button>
+                <input
+                  type="color"
+                  value={selectedElement.color || '#1B1B18'}
+                  onChange={(e) =>
+                    handleUpdateElement(selectedElement.id, { color: e.target.value }, true)
+                  }
+                  title="Warna teks"
+                  className="w-7 h-7 border border-[#D8D2C7] bg-white cursor-pointer shrink-0 p-0.5"
+                />
+              </div>
             )}
-            <span className="ml-auto hidden lg:inline text-[10px] font-mono text-[#5C5A54] whitespace-nowrap shrink-0 pl-2">
-              {docSlides.length > 1
-                ? `Ekspor PDF otomatis ${docSlides.length} hal. · ZIP PNG/JPG`
-                : 'Klik "+ Tambah Slide" untuk flyer banyak halaman / carousel'}
-            </span>
+
+            {!selectedElement && (
+              <div className="hidden lg:flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4]">
+                <button
+                  type="button"
+                  onClick={() => handleAddText('heading')}
+                  className="h-full px-2 hover:bg-[#FAF8F4] text-[#1B1B18] whitespace-nowrap transition-colors"
+                >
+                  + Judul
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddText('paragraph')}
+                  className="h-full px-2 hover:bg-[#FAF8F4] text-[#1B1B18] whitespace-nowrap transition-colors"
+                >
+                  + Teks
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddText('variable', '{{nama}}', 'Nama Penerima')}
+                  className="h-full px-2 font-mono text-[10px] hover:bg-[#FAF8F4] text-[#1F4E46] whitespace-nowrap transition-colors"
+                >
+                  + {`{{nama}}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddFrame('classic-ornament')}
+                  className="h-full px-2 hover:bg-[#FAF8F4] text-[#1B1B18] whitespace-nowrap transition-colors"
+                >
+                  + Bingkai
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSignatureOpen(true)}
+                  className="h-full px-2 hover:bg-[#FAF8F4] text-[#1B1B18] whitespace-nowrap transition-colors"
+                >
+                  + TTD
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddQr}
+                  className="h-full px-2 hover:bg-[#FAF8F4] text-[#1B1B18] whitespace-nowrap transition-colors"
+                >
+                  + QR
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenExcelTableNew('columns')}
+                  className="h-full px-2 hover:bg-[#FAF8F4] text-[#1B1B18] whitespace-nowrap transition-colors"
+                >
+                  + Kolom
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStampModalState({ open: true, tab: 'watermark' })}
+                  className="h-full px-2 hover:bg-[#FAF8F4] text-[#1B1B18] whitespace-nowrap transition-colors"
+                >
+                  + Watermark
+                </button>
+              </div>
+            )}
           </div>
-        )}
+
+          {/* Right Cluster: Segmented Quick Layer Actions OR Layers Toggle */}
+          {selectedElement ? (
+            <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+              <span className="hidden xl:inline text-[10px] font-medium text-[#5C5A54] bg-[#F3EFE8] border border-[#D8D2C7] px-2 h-7 leading-[26px] max-w-[130px] truncate">
+                {selectedElement.name}
+              </span>
+              <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4]">
+                <button
+                  type="button"
+                  onClick={() => handleReorderZ(selectedElement.id, 'back')}
+                  className="h-full px-1.5 hover:bg-[#FAF8F4] text-[#1B1B18]"
+                  title="Kirim paling belakang"
+                >
+                  <ChevronsDown className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleMoveLayer(selectedElement.id, 'down')}
+                  className="h-full px-1.5 hover:bg-[#FAF8F4] text-[#1B1B18]"
+                  title="Turunkan 1 layer"
+                >
+                  <ArrowDown className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleMoveLayer(selectedElement.id, 'up')}
+                  className="h-full px-1.5 hover:bg-[#FAF8F4] text-[#1B1B18]"
+                  title="Naikkan 1 layer"
+                >
+                  <ArrowUp className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleReorderZ(selectedElement.id, 'front')}
+                  className="h-full px-1.5 hover:bg-[#FAF8F4] text-[#1B1B18]"
+                  title="Bawa paling depan"
+                >
+                  <ChevronsUp className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+              </div>
+              <div className="flex items-center border border-[#D8D2C7] bg-white h-7 divide-x divide-[#E4DED4]">
+                <button
+                  type="button"
+                  onClick={() => handleDuplicateElement(selectedElement.id)}
+                  className="h-full px-1.5 hover:bg-[#FAF8F4] text-[#1B1B18]"
+                  title="Duplikasi layer"
+                >
+                  <Copy className="w-3 h-3" strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleLayerProp(selectedElement.id, 'visible')}
+                  className="h-full px-1.5 hover:bg-[#FAF8F4] text-[#1B1B18]"
+                  title={selectedElement.visible ? 'Sembunyikan layer' : 'Tampilkan layer'}
+                >
+                  {selectedElement.visible ? (
+                    <Eye className="w-3 h-3" strokeWidth={1.5} />
+                  ) : (
+                    <EyeOff className="w-3 h-3 text-[#B84A39]" strokeWidth={1.5} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleLayerProp(selectedElement.id, 'locked')}
+                  className="h-full px-1.5 hover:bg-[#FAF8F4] text-[#1B1B18]"
+                  title={selectedElement.locked ? 'Buka kunci layer' : 'Kunci layer'}
+                >
+                  {selectedElement.locked ? (
+                    <Lock className="w-3 h-3 text-[#B84A39]" strokeWidth={1.5} />
+                  ) : (
+                    <Unlock className="w-3 h-3" strokeWidth={1.5} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteElement(selectedElement.id)}
+                  className="h-full px-1.5 hover:bg-[#B84A39] text-[#B84A39] hover:text-[#FAF8F4] transition-colors"
+                  title="Hapus layer terpilih"
+                >
+                  <Trash2 className="w-3 h-3" strokeWidth={1.6} />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setLeftTab('layers')}
+              className="hidden md:flex h-7 ml-auto px-2.5 bg-[#F3EFE8] border border-[#D8D2C7] hover:border-[#1F4E46] text-[#5C5A54] hover:text-[#1B1B18] whitespace-nowrap items-center gap-1.5 shrink-0 transition-colors"
+            >
+              <Layers className="w-3 h-3" strokeWidth={1.5} />
+              Layers ({activeElements.length})
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'editor' && (
+        <SlideBar
+          doc={doc}
+          calendarSlides={calendarSlides}
+          activeCalConfig={activeCalConfig}
+          activeCalMonth={activeCalMonth}
+          activeSlideIndex={activeSlideIndex}
+          docSlides={docSlides}
+          safeFlyerSlideIdx={safeFlyerSlideIdx}
+          onSelectCalendarSlide={handleSelectCalendarSlide}
+          onSwitchFlyerSlide={handleSwitchFlyerSlide}
+          onAddFlyerSlide={handleAddFlyerSlide}
+          onDuplicateFlyerSlide={handleDuplicateFlyerSlide}
+          onDeleteFlyerSlide={handleDeleteFlyerSlide}
+        />
+      )}
 
       {/* Main Content Area */}
       <main className="flex-1 min-h-0 flex overflow-hidden pb-14 md:pb-0">
         {activeTab === 'gallery' && (
           <TemplateGalleryView
-            templates={templates}
             holidays={holidays}
+            refreshKey={galleryRefreshKey}
             onUseTemplate={(tpl) => {
               handleLoadTemplate(tpl);
               setActiveTab('editor');
             }}
-            onDuplicateTemplate={handleDuplicateTemplate}
+            onDuplicateTemplate={async (tpl) => {
+              await handleDuplicateTemplate(tpl);
+              setGalleryRefreshKey((k) => k + 1);
+            }}
           />
         )}
 
@@ -1949,6 +3103,7 @@ export default function App() {
                 onAddQr={handleAddQr}
                 onAddCalendar={handleAddCalendar}
                 onAddTable={handleAddTable}
+                onOpenExcelTable={handleOpenExcelTableNew}
                 onMoveLayer={handleMoveLayer}
                 onToggleLayerProp={handleToggleLayerProp}
                 onDuplicateElement={handleDuplicateElement}
@@ -1971,7 +3126,9 @@ export default function App() {
                 snapToGrid={snapToGrid}
                 showBleed={showBleed}
                 showSafeArea={showSafeArea}
+                showRulers={showRulers}
                 holidays={holidays}
+                onEditTable={handleOpenExcelTableById}
               />
             </div>
 
@@ -2002,12 +3159,16 @@ export default function App() {
                 onCopyFrontToBack={handleCopyFrontToBack}
                 onSwapSides={handleSwapSides}
                 onApplyBackPreset={handleApplyBackPreset}
+                onDeleteBackSide={handleDeleteBackSide}
                 onApplyPreset={handleApplyPreset}
                 onUpdateElement={handleUpdateElement}
                 onReorderZ={handleReorderZ}
                 onDuplicateElement={handleDuplicateElement}
                 onDeleteElement={handleDeleteElement}
                 onOpenHolidayModal={() => setHolidayOpen(true)}
+                onOpenExcelTable={handleOpenExcelTableEdit}
+                onOpenRemoveBg={(el) => setRemoveBgTargetId(el.id)}
+                onOpenCropFilter={(el) => setCropFilterTargetId(el.id)}
               />
             </div>
           </>
@@ -2040,164 +3201,72 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Bottom Toolbar (Capacitor Android APK ergonomic navigation) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-[#FAF8F4] border-t border-[#D8D2C7] grid grid-cols-5 items-center pb-safe">
-        <button
-          onClick={() => {
-            setMobileSheet('none');
-            setActiveTab('gallery');
-          }}
-          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium ${
-            activeTab === 'gallery' ? 'text-[#1F4E46]' : 'text-[#5C5A54]'
-          }`}
-        >
-          <LayoutGrid className="w-4 h-4 mb-0.5" strokeWidth={1.5} />
-          Galeri
-        </button>
-        <button
-          onClick={() => {
-            setActiveTab('editor');
-            setLeftTab('elements');
-            setMobileSheet(mobileSheet === 'elements' ? 'none' : 'elements');
-          }}
-          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium ${
-            mobileSheet === 'elements' ? 'text-[#1F4E46]' : 'text-[#5C5A54]'
-          }`}
-        >
-          <PlusSquare className="w-4 h-4 mb-0.5" strokeWidth={1.5} />
-          Elemen
-        </button>
-        <button
-          onClick={() => {
-            setActiveTab('editor');
-            setLeftTab('layers');
-            setMobileSheet(mobileSheet === 'layers' ? 'none' : 'layers');
-          }}
-          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium ${
-            mobileSheet === 'layers' ? 'text-[#1F4E46]' : 'text-[#5C5A54]'
-          }`}
-        >
-          <Layers className="w-4 h-4 mb-0.5" strokeWidth={1.5} />
-          Layers
-        </button>
-        <button
-          onClick={() => {
-            setActiveTab('editor');
-            setMobileSheet(mobileSheet === 'properties' ? 'none' : 'properties');
-          }}
-          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium ${
-            mobileSheet === 'properties' ? 'text-[#1F4E46]' : 'text-[#5C5A54]'
-          }`}
-        >
-          <SlidersHorizontal className="w-4 h-4 mb-0.5" strokeWidth={1.5} />
-          Properti
-        </button>
-        <button
-          onClick={() => {
-            setMobileSheet('none');
-            setActiveTab('bulk');
-          }}
-          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium ${
-            activeTab === 'bulk' ? 'text-[#B84A39]' : 'text-[#5C5A54]'
-          }`}
-        >
-          <Printer className="w-4 h-4 mb-0.5" strokeWidth={1.5} />
-          Massal
-        </button>
-      </nav>
-
-      {/* Mobile Bottom Sheet Drawer */}
-      {mobileSheet !== 'none' && (
-        <div className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-[#1B1B18]/40">
-          <div className="h-[72vh] bg-[#FAF8F4] border-t border-[#D8D2C7] flex flex-col">
-            <div className="px-4 py-2.5 border-b border-[#D8D2C7] flex items-center justify-between bg-[#F3EFE8]">
-              <span className="text-xs font-semibold text-[#1B1B18]">
-                {mobileSheet === 'properties'
-                  ? 'Properti Elemen'
-                  : mobileSheet === 'layers'
-                    ? 'Susunan Layers'
-                    : 'Tambah Elemen & Template'}
-              </span>
-              <button
-                onClick={() => setMobileSheet('none')}
-                className="p-1 text-[#5C5A54]"
-                aria-label="Tutup panel"
-              >
-                <X className="w-4 h-4" strokeWidth={1.5} />
-              </button>
-            </div>
-            <div className="flex-1 overflow-hidden">
-              {mobileSheet === 'properties' ? (
-                <PropertiesPanel
-                  doc={doc}
-                  side={activeSide}
-                  selected={selectedElement}
-                  onUpdateSpec={(patch) =>
-                    commitDoc((prev) => {
-                      const nextSpec = { ...prev.spec, ...patch };
-                      if (patch.backgroundColor && prev.slides && prev.slides.length > 0) {
-                        const idx = Math.min(activeSlideIdx, prev.slides.length - 1);
-                        return {
-                          ...prev,
-                          spec: nextSpec,
-                          slides: prev.slides.map((sl, i) =>
-                            i === idx ? { ...sl, backgroundColor: patch.backgroundColor } : sl
-                          ),
-                        };
-                      }
-                      return { ...prev, spec: nextSpec };
-                    }, true)
-                  }
-                  onUpdateBackBackground={handleUpdateBackBackground}
-                  onToggleDoubleSided={handleToggleDoubleSided}
-                  onCopyFrontToBack={handleCopyFrontToBack}
-                  onSwapSides={handleSwapSides}
-                  onApplyBackPreset={handleApplyBackPreset}
-                  onApplyPreset={handleApplyPreset}
-                  onUpdateElement={handleUpdateElement}
-                  onReorderZ={handleReorderZ}
-                  onDuplicateElement={handleDuplicateElement}
-                  onDeleteElement={handleDeleteElement}
-                  onOpenHolidayModal={() => setHolidayOpen(true)}
-                />
-              ) : (
-                <LeftSidebar
-                  activeTab={mobileSheet === 'layers' ? 'layers' : leftTab}
-                  onTabChange={setLeftTab}
-                  templates={templates}
-                  holidays={holidays}
-                  projects={projects}
-                  elements={activeElements}
-                  selectedId={selectedId}
-                  onSelectElement={setSelectedId}
-                  onLoadTemplate={handleLoadTemplate}
-                  onDuplicateTemplate={handleDuplicateTemplate}
-                  onDeleteTemplate={handleDeleteTemplate}
-                  onLoadProject={handleLoadProject}
-                  onAddText={handleAddText}
-                  onAddTextPreset={handleAddTextPreset}
-                  onAddShape={handleAddShape}
-                  onAddFrame={handleAddFrame}
-                  onAddImage={handleAddImage}
-                  onOpenSignatureModal={() => {
-                    setMobileSheet('none');
-                    setSignatureOpen(true);
-                  }}
-                  onAddQr={handleAddQr}
-                  onAddCalendar={handleAddCalendar}
-                  onAddTable={handleAddTable}
-                  onMoveLayer={handleMoveLayer}
-                  onToggleLayerProp={handleToggleLayerProp}
-                  onDuplicateElement={handleDuplicateElement}
-                  onRenameElement={handleRenameElement}
-                  onDeleteElement={handleDeleteElement}
-                  onError={(msg) => notify(msg, true)}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <MobileBottomBar
+        activeTab={activeTab}
+        leftTab={leftTab}
+        mobileSheet={mobileSheet}
+        doc={doc}
+        activeSide={activeSide}
+        activeElements={activeElements}
+        selectedElement={selectedElement}
+        selectedId={selectedId}
+        templates={templates}
+        holidays={holidays}
+        projects={projects}
+        onSetActiveTab={setActiveTab}
+        onSetLeftTab={setLeftTab}
+        onSetMobileSheet={setMobileSheet}
+        onSelectElement={setSelectedId}
+        onUpdateSpec={(patch) =>
+          commitDoc((prev) => {
+            const nextSpec = { ...prev.spec, ...patch };
+            if (patch.backgroundColor && prev.slides && prev.slides.length > 0) {
+              const idx = Math.min(activeSlideIdx, prev.slides.length - 1);
+              return {
+                ...prev,
+                spec: nextSpec,
+                slides: prev.slides.map((sl, i) =>
+                  i === idx ? { ...sl, backgroundColor: patch.backgroundColor } : sl
+                ),
+              };
+            }
+            return { ...prev, spec: nextSpec };
+          }, true)
+        }
+        onUpdateBackBackground={handleUpdateBackBackground}
+        onToggleDoubleSided={handleToggleDoubleSided}
+        onCopyFrontToBack={handleCopyFrontToBack}
+        onSwapSides={handleSwapSides}
+        onApplyBackPreset={handleApplyBackPreset}
+        onDeleteBackSide={handleDeleteBackSide}
+        onApplyPreset={handleApplyPreset}
+        onUpdateElement={handleUpdateElement}
+        onReorderZ={handleReorderZ}
+        onDuplicateElement={handleDuplicateElement}
+        onDeleteElement={handleDeleteElement}
+        onOpenHolidayModal={() => setHolidayOpen(true)}
+        onOpenExcelTableEdit={handleOpenExcelTableEdit}
+        onOpenExcelTableNew={handleOpenExcelTableNew}
+        onOpenRemoveBg={(el) => setRemoveBgTargetId(el.id)}
+        onOpenCropFilter={(el) => setCropFilterTargetId(el.id)}
+        onOpenSignatureModal={() => setSignatureOpen(true)}
+        onLoadTemplate={handleLoadTemplate}
+        onDuplicateTemplate={handleDuplicateTemplate}
+        onDeleteTemplate={handleDeleteTemplate}
+        onLoadProject={handleLoadProject}
+        onAddText={handleAddText}
+        onAddTextPreset={handleAddTextPreset}
+        onAddShape={handleAddShape}
+        onAddFrame={handleAddFrame}
+        onAddImage={handleAddImage}
+        onAddQr={handleAddQr}
+        onAddCalendar={handleAddCalendar}
+        onAddTable={handleAddTable}
+        onMoveLayer={handleMoveLayer}
+        onToggleLayerProp={handleToggleLayerProp}
+        onRenameElement={handleRenameElement}
+        onError={(msg) => notify(msg, true)}
+      />
 
       {/* Modals */}
       <SignatureModal
@@ -2241,26 +3310,105 @@ export default function App() {
         onClose={() => setPreviewOpen(false)}
       />
 
+      <ExcelTableModal
+        open={excelModalState.open}
+        editingElementId={excelModalState.editingElementId}
+        editingElementName={excelModalState.editingElementName}
+        initialConfig={excelModalState.initialConfig}
+        initialMode={excelModalState.initialMode}
+        onClose={() => setExcelModalState((prev) => ({ ...prev, open: false }))}
+        onConfirm={handleConfirmExcelTables}
+      />
+
+      <RemoveBgModal
+        open={Boolean(removeBgTargetId)}
+        element={
+          removeBgTargetId
+            ? activeElements.find((el) => el.id === removeBgTargetId) || null
+            : null
+        }
+        onClose={() => setRemoveBgTargetId(null)}
+        onApply={(patch, message) => {
+          if (!removeBgTargetId) return;
+          handleUpdateElement(removeBgTargetId, patch, true);
+          notify(message);
+        }}
+      />
+
+      <StampWatermarkModal
+        open={stampModalState.open}
+        initialTab={stampModalState.tab}
+        docWidthMm={doc.spec.widthMm}
+        docHeightMm={doc.spec.heightMm}
+        onClose={() => setStampModalState((prev) => ({ ...prev, open: false }))}
+        onInsertStamp={(url, name, widthMm, heightMm) => {
+          addElement({
+            id: makeElId('stamp'),
+            type: 'image',
+            name,
+            x: Number(((doc.spec.widthMm - widthMm) / 2).toFixed(1)),
+            y: Number(((doc.spec.heightMm - heightMm) / 2).toFixed(1)),
+            width: Number(widthMm.toFixed(1)),
+            height: Number(heightMm.toFixed(1)),
+            rotation: 0,
+            opacity: 1,
+            visible: true,
+            locked: false,
+            src: url,
+            fit: 'contain',
+          });
+          notify(`${name} berhasil ditambahkan ke kanvas.`);
+        }}
+        onInsertWatermark={(url, name) => {
+          addElement({
+            id: makeElId('wm'),
+            type: 'image',
+            name,
+            x: 0,
+            y: 0,
+            width: doc.spec.widthMm,
+            height: doc.spec.heightMm,
+            rotation: 0,
+            opacity: 1,
+            visible: true,
+            locked: false,
+            src: url,
+            fit: 'cover',
+          });
+          notify(`${name} berhasil ditambahkan ke kanvas.`);
+        }}
+      />
+
+      <ImageCropFilterModal
+        open={Boolean(cropFilterTargetId)}
+        element={
+          cropFilterTargetId
+            ? activeElements.find((el) => el.id === cropFilterTargetId) || null
+            : null
+        }
+        onClose={() => setCropFilterTargetId(null)}
+        onApply={(patch, message) => {
+          if (!cropFilterTargetId) return;
+          handleUpdateElement(cropFilterTargetId, patch, true);
+          notify(message);
+        }}
+      />
+
       <AuthModal
         open={authModalOpen}
         initialTab={authModalTab}
         auth={auth}
         onClose={() => setAuthModalOpen(false)}
         onAuthSuccess={(token, user) => {
-          setAuthToken(token);
-          setAuth((prev) => ({
-            ...prev,
-            mode: 'authenticated',
-            token,
-            user,
-            needsSetup: false,
-          }));
+          handleAuthSuccess(token, user);
+          void studioApi.listProjects().then(setProjects);
           notify(`Masuk sebagai ${user.displayName}. Sinkronisasi SQLite aktif.`);
         }}
         onLogout={() => {
-          setAuthToken(null);
-          setAuth((prev) => ({ ...prev, mode: 'local', token: null, user: null }));
-          notify('Beralih ke mode akses cepat lokal.');
+          void handleLogout().then(() => {
+            void studioApi.listProjects().then(setProjects);
+            notify('Beralih ke mode akses cepat lokal.');
+          });
         }}
       />
 

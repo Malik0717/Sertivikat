@@ -8,6 +8,8 @@ import {
   ChevronsDown,
   ChevronsUp,
   Copy,
+  Crop,
+  Eraser,
   Eye,
   EyeOff,
   Image as ImageIcon,
@@ -16,6 +18,7 @@ import {
   Minus,
   Plus,
   RotateCcw,
+  Table2,
   Trash2,
   Underline,
   Unlock,
@@ -51,12 +54,16 @@ interface PropertiesPanelProps {
   onCopyFrontToBack: () => void;
   onSwapSides: () => void;
   onApplyBackPreset: () => void;
+  onDeleteBackSide?: () => void;
   onApplyPreset: (presetId: string) => void;
   onUpdateElement: (id: string, patch: Partial<StudioElement>, recordHistory?: boolean) => void;
   onReorderZ: (id: string, action: 'front' | 'back' | 'forward' | 'backward') => void;
   onDuplicateElement: (id: string) => void;
   onDeleteElement: (id: string) => void;
   onOpenHolidayModal: () => void;
+  onOpenExcelTable?: (el: StudioElement) => void;
+  onOpenRemoveBg?: (el: StudioElement) => void;
+  onOpenCropFilter?: (el: StudioElement) => void;
 }
 
 export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
@@ -69,12 +76,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onCopyFrontToBack,
   onSwapSides,
   onApplyBackPreset,
+  onDeleteBackSide,
   onApplyPreset,
   onUpdateElement,
   onReorderZ,
   onDuplicateElement,
   onDeleteElement,
   onOpenHolidayModal,
+  onOpenExcelTable,
+  onOpenRemoveBg,
+  onOpenCropFilter,
 }) => {
   const [replacingImg, setReplacingImg] = useState(false);
   const [imgReplaceErr, setImgReplaceErr] = useState('');
@@ -262,7 +273,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   onClick={onApplyBackPreset}
                   className="w-full py-1.5 px-2.5 text-[11px] font-medium bg-white border border-[#1F4E46] text-[#1F4E46] hover:bg-[#1F4E46]/5"
                 >
-                  Isi Tata Letak Belakang Otomatis
+                  Buat Belakang Senada Depan
                 </button>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
@@ -278,6 +289,15 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     Tukar Sisi
                   </button>
                 </div>
+                {onDeleteBackSide && (
+                  <button
+                    onClick={onDeleteBackSide}
+                    className="w-full py-1.5 px-2.5 text-[11px] font-medium bg-white border border-[#B84A39]/50 text-[#B84A39] hover:bg-[#B84A39]/10 flex items-center justify-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" strokeWidth={1.6} />
+                    Hapus Sisi Belakang
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -697,54 +717,98 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </section>
         )}
 
-        {/* Image replace controls */}
-        {selected.type === 'image' && (
+        {/* Image & Signature controls */}
+        {(selected.type === 'image' || selected.type === 'signature') && (
           <section className="space-y-2.5 pt-3 border-t border-[#D8D2C7]">
-            <p className="text-[11px] font-semibold text-[#1B1B18]">Gambar &amp; Penyesuaian</p>
-            <label className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium bg-white border border-[#1F4E46] text-[#1F4E46] hover:bg-[#1F4E46]/5 cursor-pointer">
-              <ImageIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-              <span>{replacingImg ? 'Mengunggah...' : 'Ganti Gambar (JPG / JPEG / PNG)'}</span>
-              <input
-                type="file"
-                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                className="hidden"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  if (!file) return;
-                  setReplacingImg(true);
-                  setImgReplaceErr('');
-                  try {
-                    const url = await studioApi.uploadImage(file);
-                    onUpdateElement(selected.id, { src: url }, true);
-                  } catch (err) {
-                    setImgReplaceErr(
-                      err instanceof Error ? err.message : 'Gagal mengganti gambar.'
-                    );
-                  } finally {
-                    setReplacingImg(false);
-                  }
-                }}
-              />
-            </label>
-            {imgReplaceErr && <p className="text-[10px] text-[#B84A39]">{imgReplaceErr}</p>}
-            <div>
-              <label className="block text-[10px] text-[#5C5A54] mb-0.5">Mode Pemasangan</label>
-              <select
-                value={selected.fit || 'contain'}
-                onChange={(e) =>
+            <p className="text-[11px] font-semibold text-[#1B1B18]">
+              {selected.type === 'signature' ? 'Tanda Tangan & Latar' : 'Gambar & Penyesuaian'}
+            </p>
+            {onOpenRemoveBg && selected.src && (
+              <button
+                type="button"
+                onClick={() => onOpenRemoveBg(selected)}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold bg-[#1F4E46] text-[#FAF8F4] hover:bg-[#173b35] transition-colors"
+                title="Hapus background polos secara otomatis langsung di browser (tanpa AI)"
+              >
+                <Eraser className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                Hapus Background (Tanpa AI)
+              </button>
+            )}
+            {onOpenCropFilter && selected.src && (
+              <button
+                type="button"
+                onClick={() => onOpenCropFilter(selected)}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold bg-white border border-[#1F4E46] text-[#1F4E46] hover:bg-[#1F4E46]/5 transition-colors"
+                title="Potong bentuk (bulat/oval/persegi) dan atur filter warna gambar tanpa AI"
+              >
+                <Crop className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                Crop &amp; Filter (Tanpa AI)
+              </button>
+            )}
+            {selected.originalSrc && selected.originalSrc !== selected.src && (
+              <button
+                type="button"
+                onClick={() =>
                   onUpdateElement(
                     selected.id,
-                    { fit: e.target.value as 'contain' | 'cover' },
+                    { src: selected.originalSrc, originalSrc: undefined },
                     true
                   )
                 }
-                className="w-full px-2 py-1.5 text-xs bg-white border border-[#D8D2C7]"
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium bg-white border border-[#D8D2C7] text-[#1B1B18] hover:border-[#B84A39] hover:text-[#B84A39]"
               >
-                <option value="contain">Pas Proporsional (Contain)</option>
-                <option value="cover">Penuhi Bingkai (Cover)</option>
-              </select>
-            </div>
+                <RotateCcw className="w-3 h-3 shrink-0" strokeWidth={1.6} />
+                Kembalikan Gambar Asli
+              </button>
+            )}
+            {selected.type === 'image' && (
+              <>
+                <label className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium bg-white border border-[#1F4E46] text-[#1F4E46] hover:bg-[#1F4E46]/5 cursor-pointer">
+                  <ImageIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+                  <span>{replacingImg ? 'Mengunggah...' : 'Ganti Gambar (JPG / JPEG / PNG)'}</span>
+                  <input
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setReplacingImg(true);
+                      setImgReplaceErr('');
+                      try {
+                        const url = await studioApi.uploadImage(file);
+                        onUpdateElement(selected.id, { src: url, originalSrc: undefined }, true);
+                      } catch (err) {
+                        setImgReplaceErr(
+                          err instanceof Error ? err.message : 'Gagal mengganti gambar.'
+                        );
+                      } finally {
+                        setReplacingImg(false);
+                      }
+                    }}
+                  />
+                </label>
+                {imgReplaceErr && <p className="text-[10px] text-[#B84A39]">{imgReplaceErr}</p>}
+                <div>
+                  <label className="block text-[10px] text-[#5C5A54] mb-0.5">Mode Pemasangan</label>
+                  <select
+                    value={selected.fit || 'contain'}
+                    onChange={(e) =>
+                      onUpdateElement(
+                        selected.id,
+                        { fit: e.target.value as 'contain' | 'cover' },
+                        true
+                      )
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-white border border-[#D8D2C7]"
+                  >
+                    <option value="contain">Pas Proporsional (Contain)</option>
+                    <option value="cover">Penuhi Bingkai (Cover)</option>
+                  </select>
+                </div>
+              </>
+            )}
           </section>
         )}
 
@@ -789,9 +853,27 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
 
           return (
             <section className="space-y-3 pt-3 border-t border-[#D8D2C7]">
-              <p className="text-[11px] font-semibold text-[#1B1B18]">
-                {tc.mode === 'columns' ? 'Kotak Kolom' : 'Tabel Data'}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-[#1B1B18]">
+                  {tc.mode === 'columns' ? 'Kotak Kolom' : 'Tabel Data'}
+                </p>
+                <span className="text-[9.5px] font-mono text-[#5C5A54]">
+                  {tc.mode === 'columns'
+                    ? `${colTitles.length} kol.`
+                    : `${tc.rows.length}×${colCountGrid}`}
+                </span>
+              </div>
+
+              {onOpenExcelTable && (
+                <button
+                  type="button"
+                  onClick={() => onOpenExcelTable(selected)}
+                  className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-semibold bg-[#1F4E46] text-[#FAF8F4] hover:bg-[#173c36] transition-colors"
+                >
+                  <Table2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+                  Buka Editor Excel (Tak Terbatas)
+                </button>
+              )}
 
               {/* Mode toggle */}
               <div className="grid grid-cols-2 gap-1">
@@ -947,24 +1029,25 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        disabled={colCountGrid >= 7}
                         onClick={() =>
                           updateTc({
                             headers: [...tc.headers, `Kol ${colCountGrid + 1}`],
+                            colWidths: [...(tc.colWidths || Array(colCountGrid).fill(1)), 1],
                             rows: tc.rows.map((row) => [...row, '—']),
                           })
                         }
-                        className="flex-1 flex items-center justify-center gap-1 py-1 text-[10px] font-medium bg-white border border-[#D8D2C7] hover:border-[#1F4E46] disabled:opacity-35"
+                        className="flex-1 flex items-center justify-center gap-1 py-1 text-[10px] font-medium bg-white border border-[#D8D2C7] hover:border-[#1F4E46]"
                       >
                         <Plus className="w-3 h-3" strokeWidth={1.5} />
                         Kolom
                       </button>
                       <button
                         type="button"
-                        disabled={colCountGrid <= 2}
+                        disabled={colCountGrid <= 1}
                         onClick={() =>
                           updateTc({
                             headers: tc.headers.slice(0, -1),
+                            colWidths: (tc.colWidths || Array(colCountGrid).fill(1)).slice(0, -1),
                             rows: tc.rows.map((row) => row.slice(0, -1)),
                           })
                         }
@@ -1032,8 +1115,47 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  <div>
-                    <label className="block text-[10px] text-[#5C5A54] mb-1">Jumlah Kotak Kolom</label>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10px] text-[#5C5A54]">
+                        Jumlah Kotak Kolom (Tak Terbatas)
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={colTitles.length <= 1}
+                          onClick={() =>
+                            updateTc({
+                              columnTitles: colTitles.slice(0, -1),
+                              columnBodies: colBodies.slice(0, -1),
+                            })
+                          }
+                          className="p-1 bg-white border border-[#D8D2C7] hover:border-[#B84A39] disabled:opacity-35"
+                          title="Kurangi 1 kolom"
+                        >
+                          <Minus className="w-3 h-3" strokeWidth={1.5} />
+                        </button>
+                        <span className="text-[11px] font-mono tabular-nums px-1.5">
+                          {colTitles.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateTc({
+                              columnTitles: [...colTitles, `Kolom ${colTitles.length + 1}`],
+                              columnBodies: [
+                                ...colBodies,
+                                `Keterangan singkat kolom ${colBodies.length + 1}.`,
+                              ],
+                            })
+                          }
+                          className="p-1 bg-white border border-[#D8D2C7] hover:border-[#1F4E46]"
+                          title="Tambah 1 kolom"
+                        >
+                          <Plus className="w-3 h-3" strokeWidth={1.5} />
+                        </button>
+                      </div>
+                    </div>
                     <div className="grid grid-cols-3 gap-1">
                       {[2, 3, 4].map((cnt) => (
                         <button

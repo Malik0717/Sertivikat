@@ -1,6 +1,7 @@
 import {
   BulkBatchRecord,
   CertificateRecord,
+  DocCategory,
   HolidayRecord,
   ProjectRecord,
   StudioDocument,
@@ -10,8 +11,10 @@ import { offlineStore } from './indexedDb';
 import { SEED_TEMPLATES } from '../data/seedTemplates';
 import { DEFAULT_INDONESIAN_HOLIDAYS } from './calendar';
 
-// Session token held strictly in memory (never localStorage / sessionStorage)
+// Access token kept strictly in memory (never localStorage / sessionStorage).
+// Long-lived session persistence uses an HttpOnly rotating refresh cookie set by the server.
 let inMemoryToken: string | null = null;
+let refreshInFlight: Promise<boolean> | null = null;
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
@@ -21,11 +24,14 @@ export function getAuthToken(): string | null {
   return inMemoryToken;
 }
 
-function buildHeaders(extra?: Record<string, string>): HeadersInit {
+function buildHeaders(extra?: Record<string, string>, includeJson = true): HeadersInit {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    'X-Requested-With': 'CetakStudio',
     ...extra,
   };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
   if (inMemoryToken) {
     headers['Authorization'] = `Bearer ${inMemoryToken}`;
   }
@@ -41,6 +47,118 @@ async function parseError(res: Response): Promise<string> {
   }
 }
 
+async function trySilentRefresh(): Promise<boolean> {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const res = await fetch('/api/auth/refresh', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'CetakStudio' },
+      });
+      if (!res.ok) {
+        inMemoryToken = null;
+        return false;
+      }
+      const data = (await res.json()) as { token?: string };
+      if (data.token) {
+        inMemoryToken = data.token;
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const res = await fetch(input, { ...init, credentials: 'include' });
+  if (res.status !== 401) return res;
+  const refreshed = await trySilentRefresh();
+  if (!refreshed) return res;
+  const nextHeaders = new Headers(init.headers);
+  if (inMemoryToken) {
+    nextHeaders.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+  nextHeaders.set('X-Requested-With', 'CetakStudio');
+  return await fetch(input, { ...init, headers: nextHeaders, credentials: 'include' });
+}
+
+export interface TemplatePageResponse {
+  items: TemplateRecord[];
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  counts: Record<'all' | DocCategory, number>;
+  presets: string[];
+}
+
+export interface TemplatePageQuery {
+  category?: DocCategory | 'all';
+  q?: string;
+  style?: string;
+  preset?: string;
+  sort?: 'curated' | 'name-asc' | 'name-desc';
+  limit?: number;
+  offset?: number;
+}
+
+function queryLocalTemplates(query: TemplatePageQuery, localCustom: TemplateRecord[]): TemplatePageResponse {
+  const all = [...localCustom, ...SEED_TEMPLATES];
+  const category = query.category || 'all';
+  const q = (query.q || '').trim().toLowerCase();
+  const styleFilter = query.style || 'all';
+  const presetFilter = query.preset || 'all';
+  const sortBy = query.sort || 'curated';
+  const limit = Math.min(Math.max(query.limit ?? 30, 1), 100);
+  const offset = Math.max(query.offset ?? 0, 0);
+
+  const counts: Record<'all' | DocCategory, number> = {
+    all: all.length,
+    sertifikat: all.filter((t) => t.category === 'sertifikat').length,
+    flyer: all.filter((t) => t.category === 'flyer').length,
+    banner: all.filter((t) => t.category === 'banner').length,
+    kalender: all.filter((t) => t.category === 'kalender').length,
+  };
+
+  const byCat = category === 'all' ? all : all.filter((t) => t.category === category);
+  const presets = Array.from(new Set(byCat.map((t) => t.doc.spec.presetName))).sort();
+
+  const filtered = byCat.filter((t) => {
+    if (styleFilter !== 'all' && !t.description.includes(styleFilter)) return false;
+    if (presetFilter !== 'all' && t.doc.spec.presetName !== presetFilter) return false;
+    if (!q) return true;
+    return (
+      t.name.toLowerCase().includes(q) ||
+      t.description.toLowerCase().includes(q) ||
+      t.doc.spec.presetName.toLowerCase().includes(q)
+    );
+  });
+
+  const sorted =
+    sortBy === 'name-asc'
+      ? [...filtered].sort((a, b) => a.name.localeCompare(b.name))
+      : sortBy === 'name-desc'
+        ? [...filtered].sort((a, b) => b.name.localeCompare(a.name))
+        : filtered;
+
+  const items = sorted.slice(offset, offset + limit);
+  return {
+    items,
+    total: sorted.length,
+    offset,
+    limit,
+    hasMore: offset + items.length < sorted.length,
+    counts,
+    presets,
+  };
+}
+
 export const studioApi = {
   async getAuthStatus(): Promise<{
     authenticated: boolean;
@@ -49,9 +167,29 @@ export const studioApi = {
     passcodeOverride: boolean;
   }> {
     try {
-      const res = await fetch('/api/auth/status', { headers: buildHeaders() });
+      const res = await fetch('/api/auth/status', {
+        credentials: 'include',
+        headers: buildHeaders(undefined, false),
+      });
       if (!res.ok) throw new Error();
-      return await res.json();
+      const status = (await res.json()) as {
+        authenticated: boolean;
+        user: { id: string; username: string; displayName: string; role: string } | null;
+        needsSetup: boolean;
+        passcodeOverride: boolean;
+      };
+      if (!status.authenticated) {
+        // Attempt silent refresh from HttpOnly cookie
+        const refreshed = await trySilentRefresh();
+        if (refreshed) {
+          const retry = await fetch('/api/auth/status', {
+            credentials: 'include',
+            headers: buildHeaders(undefined, false),
+          });
+          if (retry.ok) return await retry.json();
+        }
+      }
+      return status;
     } catch {
       return { authenticated: false, user: null, needsSetup: false, passcodeOverride: false };
     }
@@ -60,6 +198,7 @@ export const studioApi = {
   async setupAdmin(payload: { username: string; displayName: string; password: string }) {
     const res = await fetch('/api/auth/setup', {
       method: 'POST',
+      credentials: 'include',
       headers: buildHeaders(),
       body: JSON.stringify(payload),
     });
@@ -73,6 +212,7 @@ export const studioApi = {
   async login(payload: { username: string; password: string }) {
     const res = await fetch('/api/auth/login', {
       method: 'POST',
+      credentials: 'include',
       headers: buildHeaders(),
       body: JSON.stringify(payload),
     });
@@ -83,20 +223,72 @@ export const studioApi = {
     };
   },
 
-  async listTemplates(): Promise<TemplateRecord[]> {
+  async logout(): Promise<void> {
     try {
-      const res = await fetch('/api/templates');
-      if (!res.ok) throw new Error();
-      const serverList = (await res.json()) as TemplateRecord[];
-      const localCustom = (await offlineStore.getTemplates()).filter((t) =>
-        t.id.startsWith('tpl-local-')
-      );
-      return [...localCustom, ...serverList];
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildHeaders(undefined, false),
+      });
     } catch {
-      const localCustom = (await offlineStore.getTemplates()).filter((t) =>
-        t.id.startsWith('tpl-local-')
-      );
-      return [...localCustom, ...SEED_TEMPLATES];
+      // Ignore network error during logout
+    }
+    inMemoryToken = null;
+  },
+
+  async listTemplatesPage(query: TemplatePageQuery = {}): Promise<TemplatePageResponse> {
+    const localCustom = (await offlineStore.getTemplates()).filter((t) =>
+      t.id.startsWith('tpl-local-')
+    );
+    try {
+      const params = new URLSearchParams();
+      if (query.category) params.set('category', query.category);
+      if (query.q) params.set('q', query.q);
+      if (query.style && query.style !== 'all') params.set('style', query.style);
+      if (query.preset && query.preset !== 'all') params.set('preset', query.preset);
+      if (query.sort) params.set('sort', query.sort);
+      params.set('limit', String(query.limit ?? 30));
+      params.set('offset', String(query.offset ?? 0));
+      params.set('includeDoc', '1');
+
+      const res = await fetch(`/api/templates?${params.toString()}`, {
+        credentials: 'include',
+      });
+      if (!res.ok) throw new Error();
+      const data = (await res.json()) as TemplatePageResponse;
+      if ((query.offset ?? 0) === 0 && localCustom.length > 0) {
+        const cat = query.category || 'all';
+        const matchingLocal = localCustom.filter((t) => cat === 'all' || t.category === cat);
+        return {
+          ...data,
+          items: [...matchingLocal, ...data.items],
+          total: data.total + matchingLocal.length,
+        };
+      }
+      return data;
+    } catch {
+      return queryLocalTemplates(query, localCustom);
+    }
+  },
+
+  async listTemplates(): Promise<TemplateRecord[]> {
+    const page = await this.listTemplatesPage({ category: 'all', limit: 60, offset: 0 });
+    return page.items;
+  },
+
+  async getTemplateById(id: string): Promise<TemplateRecord | null> {
+    if (id.startsWith('tpl-local-')) {
+      const local = await offlineStore.getTemplates();
+      return local.find((t) => t.id === id) ?? null;
+    }
+    try {
+      const res = await fetch(`/api/templates/${encodeURIComponent(id)}`, {
+        credentials: 'include',
+      });
+      if (!res.ok) throw new Error();
+      return (await res.json()) as TemplateRecord;
+    } catch {
+      return SEED_TEMPLATES.find((t) => t.id === id) ?? null;
     }
   },
 
@@ -107,7 +299,7 @@ export const studioApi = {
     doc: StudioDocument;
   }): Promise<{ record: TemplateRecord; savedToServer: boolean }> {
     if (inMemoryToken) {
-      const res = await fetch('/api/templates', {
+      const res = await authFetch('/api/templates', {
         method: 'POST',
         headers: buildHeaders(),
         body: JSON.stringify(payload),
@@ -132,9 +324,11 @@ export const studioApi = {
     return { record: localRecord, savedToServer: false };
   },
 
-  async duplicateTemplate(tpl: TemplateRecord): Promise<{ record: TemplateRecord; savedToServer: boolean }> {
+  async duplicateTemplate(
+    tpl: TemplateRecord
+  ): Promise<{ record: TemplateRecord; savedToServer: boolean }> {
     if (inMemoryToken && !tpl.id.startsWith('tpl-local-')) {
-      const res = await fetch(`/api/templates/${encodeURIComponent(tpl.id)}/duplicate`, {
+      const res = await authFetch(`/api/templates/${encodeURIComponent(tpl.id)}/duplicate`, {
         method: 'POST',
         headers: buildHeaders(),
       });
@@ -159,9 +353,9 @@ export const studioApi = {
 
   async deleteTemplate(id: string): Promise<void> {
     if (inMemoryToken && !id.startsWith('tpl-local-')) {
-      const res = await fetch(`/api/templates/${encodeURIComponent(id)}`, {
+      const res = await authFetch(`/api/templates/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: buildHeaders(),
+        headers: buildHeaders(undefined, false),
       });
       if (!res.ok) throw new Error(await parseError(res));
     }
@@ -169,13 +363,18 @@ export const studioApi = {
   },
 
   async listProjects(): Promise<ProjectRecord[]> {
+    const localProjects = (await offlineStore.getProjects()).filter((p) =>
+      p.id.startsWith('prj-local-')
+    );
+    if (!inMemoryToken) {
+      return await offlineStore.getProjects();
+    }
     try {
-      const res = await fetch('/api/projects');
+      const res = await authFetch('/api/projects', {
+        headers: buildHeaders(undefined, false),
+      });
       if (!res.ok) throw new Error();
       const serverProjects = (await res.json()) as ProjectRecord[];
-      const localProjects = (await offlineStore.getProjects()).filter((p) =>
-        p.id.startsWith('prj-local-')
-      );
       return [...localProjects, ...serverProjects];
     } catch {
       return await offlineStore.getProjects();
@@ -190,7 +389,7 @@ export const studioApi = {
     doc: StudioDocument;
   }): Promise<{ record: ProjectRecord; savedToServer: boolean }> {
     if (inMemoryToken) {
-      const res = await fetch('/api/projects', {
+      const res = await authFetch('/api/projects', {
         method: 'POST',
         headers: buildHeaders(),
         body: JSON.stringify(payload),
@@ -216,7 +415,7 @@ export const studioApi = {
 
   async listHolidays(): Promise<HolidayRecord[]> {
     try {
-      const res = await fetch('/api/holidays');
+      const res = await fetch('/api/holidays', { credentials: 'include' });
       if (!res.ok) throw new Error();
       const serverList = (await res.json()) as HolidayRecord[];
       const localCustom = (await offlineStore.getHolidays()).filter((h) =>
@@ -235,7 +434,7 @@ export const studioApi = {
     type: HolidayRecord['type'];
   }): Promise<HolidayRecord> {
     if (inMemoryToken) {
-      const res = await fetch('/api/holidays', {
+      const res = await authFetch('/api/holidays', {
         method: 'POST',
         headers: buildHeaders(),
         body: JSON.stringify(payload),
@@ -258,9 +457,9 @@ export const studioApi = {
 
   async deleteHoliday(id: string): Promise<void> {
     if (inMemoryToken && !id.startsWith('hol-local-')) {
-      const res = await fetch(`/api/holidays/${encodeURIComponent(id)}`, {
+      const res = await authFetch(`/api/holidays/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: buildHeaders(),
+        headers: buildHeaders(undefined, false),
       });
       if (!res.ok) throw new Error(await parseError(res));
     }
@@ -278,7 +477,7 @@ export const studioApi = {
     totalRecords: number;
     certificates: Array<{ verifyCode: string; recipientName: string; certNumber: string }>;
   }> {
-    const res = await fetch('/api/batches', {
+    const res = await authFetch('/api/batches', {
       method: 'POST',
       headers: buildHeaders(),
       body: JSON.stringify(payload),
@@ -288,13 +487,31 @@ export const studioApi = {
   },
 
   async listBatches(): Promise<BulkBatchRecord[]> {
+    if (!inMemoryToken) return [];
     try {
-      const res = await fetch('/api/batches');
+      const res = await authFetch('/api/batches', {
+        headers: buildHeaders(undefined, false),
+      });
       if (!res.ok) throw new Error();
       return await res.json();
     } catch {
       return [];
     }
+  },
+
+  async triggerBackup(reason = 'admin'): Promise<{
+    filename: string;
+    sizeBytes: number;
+    schemaVersion: number;
+    createdAt: string;
+  }> {
+    const res = await authFetch('/api/admin/backup', {
+      method: 'POST',
+      headers: buildHeaders(),
+      body: JSON.stringify({ reason }),
+    });
+    if (!res.ok) throw new Error(await parseError(res));
+    return await res.json();
   },
 
   async verifyCode(code: string): Promise<{
@@ -303,7 +520,9 @@ export const studioApi = {
     docSnapshot?: StudioDocument | null;
     error?: string;
   }> {
-    const res = await fetch(`/api/verify/${encodeURIComponent(code)}`);
+    const res = await fetch(`/api/verify/${encodeURIComponent(code)}`, {
+      credentials: 'include',
+    });
     const data = await res.json();
     if (!res.ok) {
       return { verified: false, error: data.error || 'Kode tidak ditemukan.' };
@@ -311,13 +530,21 @@ export const studioApi = {
     return data;
   },
 
-  async searchPortal(q: string): Promise<CertificateRecord[]> {
+  async searchPortal(q: string): Promise<{ items: CertificateRecord[]; error?: string }> {
+    const trimmed = q.trim();
+    if (!trimmed) {
+      return { items: [] };
+    }
     try {
-      const res = await fetch(`/api/portal/search?q=${encodeURIComponent(q)}`);
-      if (!res.ok) return [];
-      return await res.json();
+      const res = await fetch(`/api/portal/search?q=${encodeURIComponent(trimmed)}`, {
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        return { items: [], error: await parseError(res) };
+      }
+      return { items: (await res.json()) as CertificateRecord[] };
     } catch {
-      return [];
+      return { items: [], error: 'Gagal menghubungi server verifikasi.' };
     }
   },
 
@@ -325,6 +552,8 @@ export const studioApi = {
     try {
       await fetch(`/api/verify/${encodeURIComponent(code)}/downloaded`, {
         method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'CetakStudio' },
       });
     } catch {
       // Ignore analytics error
@@ -335,9 +564,9 @@ export const studioApi = {
     if (inMemoryToken) {
       const form = new FormData();
       form.append('file', file);
-      const res = await fetch('/api/uploads/image', {
+      const res = await authFetch('/api/uploads/image', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${inMemoryToken}` },
+        headers: { 'X-Requested-With': 'CetakStudio' },
         body: form,
       });
       if (res.ok) {
@@ -345,7 +574,6 @@ export const studioApi = {
         return data.url;
       }
     }
-    // Fallback to validated local DataURL for offline / local quick-access mode
     return await new Promise<string>((resolve, reject) => {
       const nameLower = file.name.toLowerCase();
       const validMime = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type);

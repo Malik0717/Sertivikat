@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LogOut, Smartphone, ShieldCheck, X } from 'lucide-react';
+import { DatabaseBackup, LogOut, Smartphone, ShieldCheck, X } from 'lucide-react';
 import { AuthState } from '../types/studio';
 import { studioApi } from '../lib/api';
 
@@ -25,6 +25,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [displayName, setDisplayName] = useState('Admin Percetakan');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [backupStatus, setBackupStatus] = useState('');
+  const [backingUp, setBackingUp] = useState(false);
   const [loading, setLoading] = useState(false);
 
   if (!open) return null;
@@ -96,7 +98,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </p>
                   </div>
                 </div>
-                <div className="flex justify-end gap-2">
+                {backupStatus && (
+                  <p className="text-[11px] font-mono text-[#1F4E46] bg-[#1F4E46]/8 px-3 py-2 border border-[#1F4E46]/20">
+                    {backupStatus}
+                  </p>
+                )}
+                <div className="flex flex-wrap justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={backingUp}
+                    onClick={async () => {
+                      setBackingUp(true);
+                      setBackupStatus('');
+                      try {
+                        const res = await studioApi.triggerBackup('manual');
+                        setBackupStatus(
+                          `Backup tersimpan: ${res.filename} (${Math.max(1, Math.round(res.sizeBytes / 1024))} KB)`
+                        );
+                      } catch (err) {
+                        setBackupStatus(
+                          err instanceof Error ? err.message : 'Gagal membuat backup.'
+                        );
+                      } finally {
+                        setBackingUp(false);
+                      }
+                    }}
+                    className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#1F4E46] border border-[#D8D2C7] bg-white hover:border-[#1F4E46]"
+                  >
+                    <DatabaseBackup className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    {backingUp ? 'Membuat Backup...' : 'Backup Database'}
+                  </button>
                   <button
                     onClick={() => {
                       onLogout();
@@ -154,8 +185,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
-                    minLength={isSetup ? 6 : 1}
-                    placeholder={isSetup ? 'Minimal 6 karakter' : 'Masukkan kata sandi'}
+                    minLength={isSetup ? 8 : 1}
+                    placeholder={isSetup ? 'Minimal 8 karakter' : 'Masukkan kata sandi'}
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D8D2C7] focus:outline-none focus:border-[#1F4E46]"
                   />
                 </div>
