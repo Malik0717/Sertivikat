@@ -114,8 +114,30 @@ function genId(prefix: string): string {
 
 function genVerifyCode(): string {
   const year = new Date().getFullYear();
-  const raw = crypto.randomBytes(4).toString('hex').toUpperCase();
+  const raw = crypto.randomBytes(6).toString('hex').toUpperCase();
   return `CS-${year}-${raw}`;
+}
+
+const COMMON_WEAK_PASSWORDS = new Set([
+  'password',
+  'password123',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'admin123',
+  'admin1234',
+  'admin12345',
+  'qwerty123',
+  'qwertyuiop',
+  'cetakstudio',
+]);
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 function getClientIp(req: Request): string {
@@ -136,10 +158,21 @@ export function createApp(options: CreateAppOptions = {}) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
   // Security headers (CSP tuned for offline bundled fonts, Canvas/Blob/Data URL exports, and iframe preview compatibility)
   const isProd = process.env.NODE_ENV === 'production';
+  const configuredFrameAncestors = (process.env.ALLOWED_FRAME_ANCESTORS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const frameAncestors =
+    configuredFrameAncestors.length > 0
+      ? ["'self'", ...configuredFrameAncestors]
+      : isProd
+        ? ["'self'"]
+        : ["'self'", 'https://aistudio.google.com', 'https://*.google.com', 'https://*.googleusercontent.com'];
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -155,9 +188,10 @@ export function createApp(options: CreateAppOptions = {}) {
           connectSrc: ["'self'", 'data:', 'blob:'],
           workerSrc: ["'self'", 'blob:'],
           formAction: ["'self'"],
+          frameAncestors,
         },
       },
-      // Avoid blocking embedded preview iframes (e.g., AI Studio preview shell)
+      // Rely on CSP frame-ancestors instead of legacy X-Frame-Options so configured preview iframes stay compatible
       frameguard: false,
       crossOriginEmbedderPolicy: false,
       crossOriginResourcePolicy: { policy: 'same-origin' },
@@ -261,8 +295,12 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(400).json({ error: 'Username harus 3-40 karakter alfanumerik.' });
       return;
     }
-    if (password.length < 8 || password.length > 128) {
-      res.status(400).json({ error: 'Kata sandi minimal 8 karakter.' });
+    if (password.length < 10 || password.length > 128) {
+      res.status(400).json({ error: 'Kata sandi minimal 10 karakter.' });
+      return;
+    }
+    if (COMMON_WEAK_PASSWORDS.has(password.toLowerCase()) || password.toLowerCase() === username) {
+      res.status(400).json({ error: 'Kata sandi terlalu mudah ditebak. Gunakan kombinasi unik.' });
       return;
     }
 
@@ -400,8 +438,9 @@ export function createApp(options: CreateAppOptions = {}) {
       const result = await backupDatabase(reason);
       res.status(201).json(result);
     } catch (err) {
+      console.error('[CetakStudio] Backup gagal:', err);
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Gagal membuat backup database.',
+        error: 'Gagal membuat backup database. Periksa log server.',
       });
     }
   });
@@ -891,7 +930,7 @@ export function createApp(options: CreateAppOptions = {}) {
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
     const insertCert = db.prepare(
-      `INSERT OR REPLACE INTO certificates
+      `INSERT INTO certificates
        (id, batch_id, verify_code, cert_number, recipient_name, role, organization, issued_date, event_title, extra_data_json, download_count, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
     );
@@ -910,10 +949,10 @@ export function createApp(options: CreateAppOptions = {}) {
       );
 
       for (const raw of records) {
-        const verifyCode =
+        const rawCode =
           raw.kode && /^[A-Z0-9-]+$/i.test(String(raw.kode))
-            ? String(raw.kode).toUpperCase()
-            : genVerifyCode();
+            ? String(raw.kode).toUpperCase().slice(0, 64)
+            : '';
         const certId = genId('crt');
         const certNumber = String(raw.nomor || '').slice(0, 120);
         const recipientName = String(raw.nama || 'Tanpa Nama').slice(0, 160);
@@ -921,25 +960,60 @@ export function createApp(options: CreateAppOptions = {}) {
         const organization = String(raw.instansi || '').slice(0, 160);
         const issuedDate = String(raw.tanggal || '').slice(0, 80);
 
-        insertCert.run(
-          certId,
-          batchId,
-          verifyCode,
-          certNumber,
-          recipientName,
-          role,
-          organization,
-          issuedDate,
-          projectName,
-          JSON.stringify(raw),
-          now
-        );
+        let assignedCode = rawCode || genVerifyCode();
+        let inserted = false;
+        const maxAttempts = rawCode ? 1 : 5;
 
-        createdCerts.push({ verifyCode, recipientName, certNumber });
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          try {
+            insertCert.run(
+              certId,
+              batchId,
+              assignedCode,
+              certNumber,
+              recipientName,
+              role,
+              organization,
+              issuedDate,
+              projectName,
+              JSON.stringify(raw),
+              now
+            );
+            inserted = true;
+            break;
+          } catch (err) {
+            const code = (err as { code?: string })?.code || '';
+            if (code === 'SQLITE_CONSTRAINT_UNIQUE' || code === 'SQLITE_CONSTRAINT') {
+              if (rawCode) {
+                throw new HttpError(
+                  409,
+                  `Kode verifikasi "${rawCode}" sudah terdaftar. Batch dibatalkan agar sertifikat lama tidak tertimpa.`
+                );
+              }
+              assignedCode = genVerifyCode();
+              continue;
+            }
+            throw err;
+          }
+        }
+
+        if (!inserted) {
+          throw new HttpError(500, 'Gagal membuat kode verifikasi unik. Silakan coba lagi.');
+        }
+
+        createdCerts.push({ verifyCode: assignedCode, recipientName, certNumber });
       }
     });
 
-    tx();
+    try {
+      tx();
+    } catch (err) {
+      if (err instanceof HttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
 
     res.status(201).json({
       batchId,
@@ -1063,9 +1137,41 @@ export function createApp(options: CreateAppOptions = {}) {
     res.json({ updated: true });
   });
 
-  // Error handler (hide stack traces)
+  // Return JSON 404 for unknown /api/* routes instead of falling through to SPA index.html
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+  });
+
+  // Error handler (hide internal details & stack traces from clients)
   app.use((err: Error, _req: Request, res: Response, _next: express.NextFunction) => {
-    res.status(400).json({ error: err.message || 'Permintaan tidak dapat diproses.' });
+    if (err instanceof HttpError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    if (err instanceof multer.MulterError) {
+      const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      const msg =
+        err.code === 'LIMIT_FILE_SIZE'
+          ? 'Ukuran file melebihi batas yang diizinkan.'
+          : 'Unggahan file tidak valid.';
+      res.status(status).json({ error: msg });
+      return;
+    }
+    const errCode = (err as { code?: string })?.code || '';
+    if (errCode.startsWith('SQLITE_CONSTRAINT')) {
+      res.status(409).json({ error: 'Data bertabrakan dengan catatan yang sudah ada.' });
+      return;
+    }
+    if (err.message && /^Format (gambar|file data)/.test(err.message)) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    if ((err as { type?: string })?.type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Format JSON tidak valid.' });
+      return;
+    }
+    console.error('[CetakStudio] Unhandled error:', err);
+    res.status(500).json({ error: 'Terjadi kesalahan pada server.' });
   });
 
   return app;

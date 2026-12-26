@@ -151,6 +151,22 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    name: 'persistent_login_lockouts',
+    up: () => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS login_lockouts (
+          lock_key TEXT PRIMARY KEY,
+          failures INTEGER NOT NULL DEFAULT 0,
+          locked_until INTEGER NOT NULL DEFAULT 0,
+          last_attempt_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_login_lockouts_last_attempt
+          ON login_lockouts(last_attempt_at);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(): { applied: string[]; currentVersion: number } {
@@ -314,6 +330,11 @@ export async function backupDatabase(reason = 'manual'): Promise<BackupResult> {
   }
 
   await db.backup(destDbPath);
+  try {
+    fs.chmodSync(destDbPath, 0o600);
+  } catch {
+    // Ignore on filesystems that do not support POSIX chmod
+  }
 
   const uploadFiles = fs.existsSync(UPLOADS_DIR)
     ? fs
@@ -338,7 +359,15 @@ export async function backupDatabase(reason = 'manual'): Promise<BackupResult> {
     uploadsCount: uploadFiles.length,
     uploads: uploadFiles,
   };
-  fs.writeFileSync(destManifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+  fs.writeFileSync(destManifestPath, JSON.stringify(manifest, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  try {
+    fs.chmodSync(destManifestPath, 0o600);
+  } catch {
+    // Ignore on filesystems that do not support POSIX chmod
+  }
 
   // Keep only the latest 10 backup pairs to prevent unbounded disk growth
   const existingDbs = fs

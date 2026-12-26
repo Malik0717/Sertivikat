@@ -461,23 +461,32 @@ export const ExcelTableModal: React.FC<ExcelTableModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      flash('Ukuran file maksimal 10 MB.');
+      return;
+    }
     try {
+      const MAX_IMPORT_ROWS = 5000;
+      const MAX_IMPORT_COLS = 100;
       let matrix: string[][] = [];
       if (file.name.toLowerCase().endsWith('.csv')) {
         const text = await file.text();
         const parsed = Papa.parse<string[]>(text, { skipEmptyLines: true });
-        matrix = (parsed.data || []).map((row) => row.map((v) => String(v ?? '')));
+        matrix = (parsed.data || [])
+          .slice(0, MAX_IMPORT_ROWS + 1)
+          .map((row) => row.slice(0, MAX_IMPORT_COLS).map((v) => String(v ?? '')));
       } else {
         const buf = await file.arrayBuffer();
-        const wb = XLSX.read(buf, { type: 'array' });
+        const wb = XLSX.read(buf, { type: 'array', sheetRows: MAX_IMPORT_ROWS + 1 });
         if (wb.SheetNames.length === 0) return;
-        // Import ALL sheets from the Excel workbook as separate table tabs!
+        // Import up to 20 sheets from the Excel workbook as separate table tabs
         const importedSheets: ExcelSheetItem[] = [];
-        for (const sName of wb.SheetNames) {
+        for (const sName of wb.SheetNames.slice(0, 20)) {
           const ws = wb.Sheets[sName];
           const rows2d = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
           const clean = rows2d
-            .map((r) => (Array.isArray(r) ? r.map((v) => String(v ?? '')) : []))
+            .slice(0, MAX_IMPORT_ROWS + 1)
+            .map((r) => (Array.isArray(r) ? r.slice(0, MAX_IMPORT_COLS).map((v) => String(v ?? '')) : []))
             .filter((r) => r.some((cell) => cell.trim() !== ''));
           if (clean.length === 0) continue;
           const maxC = Math.max(1, ...clean.map((r) => r.length));
@@ -523,18 +532,38 @@ export const ExcelTableModal: React.FC<ExcelTableModalProps> = ({
     }
   };
 
+  // Neutralize spreadsheet formula injection by keeping cells as explicit text strings
+  const sanitizeSpreadsheetCell = (val: unknown): string => {
+    const str = String(val ?? '');
+    if (str.length > 0 && /^[=+\-@\t\r]/.test(str)) {
+      return `'${str}`;
+    }
+    return str;
+  };
+
   // --- Export active sheet to XLSX ---
   const handleExportActiveXlsx = () => {
     const wb = XLSX.utils.book_new();
     sheets.forEach((sh, idx) => {
-      const data =
+      const rawData =
         sh.config.mode === 'columns'
           ? [
               sh.config.columnTitles || [],
               sh.config.columnBodies || [],
             ]
           : [sh.config.headers, ...sh.config.rows];
-      const ws = XLSX.utils.aoa_to_sheet(data);
+      const safeData = rawData.map((row) => row.map((cell) => sanitizeSpreadsheetCell(cell)));
+      const ws = XLSX.utils.aoa_to_sheet(safeData);
+      // Force string cell type so spreadsheet apps never evaluate user text as formulas
+      Object.keys(ws).forEach((addr) => {
+        if (addr.startsWith('!')) return;
+        const cell = ws[addr] as { t?: string; v?: unknown; f?: string };
+        if (cell) {
+          cell.t = 's';
+          cell.v = String(cell.v ?? '');
+          delete cell.f;
+        }
+      });
       const safeName = (sh.name || `Tabel ${idx + 1}`).replace(/[\\/?*[\]:]/g, '').slice(0, 31) || `Tabel ${idx + 1}`;
       XLSX.utils.book_append_sheet(wb, ws, safeName);
     });

@@ -6,7 +6,7 @@ Seluruh font dibundel lokal menggunakan `@fontsource/*` sehingga tampilan tetap 
 
 ## Fitur Utama
 
-- **Galeri 2.300 Template Siap Cetak** (Sertifikat, Flyer, Banner, Kalender) dengan **pagination server-side** agar ringan di HP/APK.
+- **Galeri 3.100 Template Siap Cetak** (1.000 Sertifikat, 700 Flyer, 700 Banner, 700 Kalender) dengan **pagination server-side** agar ringan di HP/APK.
 - **Editor Visual & Bolak-Balik**: Drag & drop elemen, teks dinamis (`{{nama}}`, `{{nomor}}`, dsb.), tabel ala Excel tanpa batas kolom/baris, tanda tangan, stempel/watermark, crop/filter, dan hapus latar gambar.
 - **Kalender 1 Tahun Otomatis**: Dukungan kalender dinding 12 lembar, kalender duduk 6 lembar bolak-balik, lengkap dengan hari libur nasional & pasaran Jawa.
 - **Flyer Multi-Slide**: Tambah, duplikasi, dan ekspor banyak slide ke satu PDF atau ZIP PNG/JPG.
@@ -68,10 +68,16 @@ Seluruh font dibundel lokal menggunakan `@fontsource/*` sehingga tampilan tetap 
 
 ## Keamanan & Backup Database
 
-- **Keamanan API**: Security headers (`helmet` + CSP), pembatasan laju permintaan (`express-rate-limit`), lockout otomatis setelah 5 percobaan login gagal (15 menit), dan validasi *magic bytes* pada upload gambar.
-- **Sesi & Privasi**: Kata sandi di-hash dengan `scrypt` + `timingSafeEqual`; sesi bertahan setelah refresh memakai **rotating `HttpOnly` refresh cookie** tersimpan hash-nya di tabel `sessions` SQLite, dilengkapi proteksi CSRF (`X-Requested-With` / validasi `Origin`). Endpoint privat (`/api/projects`, `/api/batches`, `/api/certificates`, `/api/admin/backup`) wajib login.
-- **Migrasi & Backup**: Skema database dikelola lewat tabel `schema_migrations` berversi dan idempoten. Jalankan `npm run backup` (atau tombol **Backup Database** di modal Admin) untuk menyimpan salinan aman di `data/backups/` (otomatis menyimpan 10 backup terbaru).
-- **Catatan Audit Dependensi**: Paket `xlsx@0.18.5` digunakan di sisi browser untuk impor/ekspor spreadsheet; pastikan hanya mengimpor file `.xlsx`/`.csv` dari sumber tepercaya.
+- **Keamanan API**: Security headers (`helmet` + CSP `frame-ancestors`), `X-Powered-By` dimatikan, pembatasan laju permintaan (`express-rate-limit`), lockout login persisten di SQLite setelah 5 percobaan gagal (15 menit), validasi *magic bytes* pada upload gambar, serta respons `404` JSON untuk rute `/api/*` yang tidak dikenal.
+- **Integritas Sertifikat**: Kode verifikasi server memakai entropi 48-bit (`CS-YYYY-XXXXXXXXXXXX`); penyimpanan batch memakai `INSERT` atomik (anti menimpa sertifikat lama — mengembalikan `409 Conflict` bila kode duplikat bertabrakan).
+- **Sesi & Privasi**: Kata sandi di-hash dengan `scrypt` + `timingSafeEqual`; sesi memakai **rotating `HttpOnly` refresh cookie** tersimpan hash-nya di tabel `sessions` SQLite dilengkapi **reuse detection** (pemakaian ulang token lama mencabut seluruh sesi aktif akun) dan proteksi CSRF (`X-Requested-With` / validasi `Origin`). Endpoint privat (`/api/projects`, `/api/batches`, `/api/certificates`, `/api/admin/backup`) wajib login.
+- **Checklist Deployment Produksi**:
+  - Jalankan di belakang reverse proxy **HTTPS/TLS 1.2+** dengan header **HSTS** dan `X-Forwarded-Proto` yang benar.
+  - Setel `SESSION_SECRET` (acak ≥ 32 karakter), `REQUIRE_SESSION_SECRET=true`, `COOKIE_SAMESITE=strict` (untuk domain mandiri non-iframe), dan `ADMIN_PASSCODE` panjang bila dipakai.
+  - Kunci izin file database & backup di server: `chmod 600 data/*.db* data/backups/*` dan pastikan folder `data/` tidak pernah disajikan ke publik.
+  - Enkripsi salinan backup sebelum diunggah offsite dan batasi masa retensi sesuai kebutuhan.
+- **Migrasi & Backup**: Skema database dikelola lewat tabel `schema_migrations` berversi dan idempoten. Jalankan `npm run backup` (atau tombol **Backup Database** di modal Admin) untuk menyimpan salinan aman di `data/backups/` (otomatis menyimpan 10 backup terbaru dengan izin file ketat `0600`).
+- **Catatan Audit Dependensi**: Paket `xlsx@0.18.5` digunakan hanya di sisi browser untuk impor/ekspor spreadsheet (sudah diberi batas ukuran 10 MB, batas baris/sheet, dan netralisasi injeksi formula saat ekspor). Pastikan hanya mengimpor file `.xlsx`/`.csv` dari sumber tepercaya; untuk pengerasan lanjutan, ganti dengan rilis resmi SheetJS ≥ 0.20.2 dari `cdn.sheetjs.com`.
 
 ## Build APK Android (Capacitor)
 

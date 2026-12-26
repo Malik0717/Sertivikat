@@ -2,10 +2,17 @@ import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { db } from './db';
 
+const rawSessionSecret = (process.env.SESSION_SECRET || '').trim();
+if (process.env.REQUIRE_SESSION_SECRET === 'true' && rawSessionSecret.length < 32) {
+  throw new Error('SESSION_SECRET wajib minimal 32 karakter ketika REQUIRE_SESSION_SECRET=true.');
+}
+if (process.env.NODE_ENV === 'production' && rawSessionSecret.length < 32) {
+  console.warn(
+    '[CetakStudio] Peringatan: SESSION_SECRET belum disetel (>= 32 karakter). Menggunakan kunci acak sementara di memori.'
+  );
+}
 const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length > 0
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+  rawSessionSecret.length > 0 ? rawSessionSecret : crypto.randomBytes(32).toString('hex');
 
 const ACCESS_TTL_MS = 1000 * 60 * 15; // 15 minutes
 const REFRESH_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
@@ -127,10 +134,18 @@ function formatCookie(
     `Path=${options.path || '/'}`,
     'HttpOnly',
   ];
+  const configuredSameSite = (process.env.COOKIE_SAMESITE || '').trim().toLowerCase();
   if (options.secure) {
-    parts.push('Secure', 'SameSite=None', 'Partitioned');
+    parts.push('Secure');
+    if (configuredSameSite === 'strict') {
+      parts.push('SameSite=Strict');
+    } else if (configuredSameSite === 'lax') {
+      parts.push('SameSite=Lax');
+    } else {
+      parts.push('SameSite=None', 'Partitioned');
+    }
   } else {
-    parts.push('SameSite=Strict');
+    parts.push(configuredSameSite === 'lax' ? 'SameSite=Lax' : 'SameSite=Strict');
   }
   return parts.join('; ');
 }
@@ -181,8 +196,12 @@ export function createSession(
   const userAgent = String(req.headers['user-agent'] || '').slice(0, 240);
   const ip = String(req.ip || req.socket.remoteAddress || '').slice(0, 80);
 
-  // Clean up expired sessions opportunistically
-  db.prepare('DELETE FROM sessions WHERE expires_at < ? OR revoked_at IS NOT NULL').run(now);
+  // Clean up expired sessions & long-revoked tokens opportunistically (keep recent revoked rows for reuse detection)
+  const retentionCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  db.prepare('DELETE FROM sessions WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)').run(
+    now,
+    retentionCutoff
+  );
 
   db.prepare(
     `INSERT INTO sessions (id, user_id, username, display_name, role, refresh_token_hash, user_agent, ip, expires_at, created_at)
@@ -226,12 +245,20 @@ export function rotateSession(
       }
     | undefined;
 
-  if (!row || row.revoked_at) return null;
-  if (new Date(row.expires_at).getTime() <= Date.now()) {
-    db.prepare('UPDATE sessions SET revoked_at = ? WHERE id = ?').run(
-      new Date().toISOString(),
-      row.id
+  if (!row) return null;
+  const nowIso = new Date().toISOString();
+
+  // Reuse detection: replaying an already-revoked token revokes the user's active sessions
+  if (row.revoked_at) {
+    db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(
+      nowIso,
+      row.user_id
     );
+    return null;
+  }
+
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    db.prepare('UPDATE sessions SET revoked_at = ? WHERE id = ?').run(nowIso, row.id);
     return null;
   }
 
@@ -244,11 +271,30 @@ export function rotateSession(
   const nextRefresh = crypto.randomBytes(32).toString('base64url');
   const nextHash = hashToken(nextRefresh);
   const nextExpiry = new Date(Date.now() + REFRESH_TTL_MS).toISOString();
+  const userAgent = String(req.headers['user-agent'] || '').slice(0, 240);
   const ip = String(req.ip || req.socket.remoteAddress || '').slice(0, 80);
+  const nextId = `ses-${crypto.randomBytes(8).toString('hex')}`;
 
-  db.prepare(
-    `UPDATE sessions SET refresh_token_hash = ?, expires_at = ?, ip = ? WHERE id = ?`
-  ).run(nextHash, nextExpiry, ip, row.id);
+  // Mark old token revoked & insert rotated replacement so replays are detected
+  const tx = db.transaction(() => {
+    db.prepare('UPDATE sessions SET revoked_at = ? WHERE id = ?').run(nowIso, row.id);
+    db.prepare(
+      `INSERT INTO sessions (id, user_id, username, display_name, role, refresh_token_hash, user_agent, ip, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      nextId,
+      user.id,
+      user.username,
+      user.displayName,
+      user.role,
+      nextHash,
+      userAgent,
+      ip,
+      nextExpiry,
+      nowIso
+    );
+  });
+  tx();
 
   return {
     user,
@@ -340,20 +386,27 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   next();
 }
 
-// ================= LOGIN LOCKOUT TRACKER =================
-interface LockoutEntry {
-  failures: number;
-  lockedUntil: number;
-  lastAttemptAt: number;
-}
-
+// ================= LOGIN LOCKOUT TRACKER (SQLITE-PERSISTED) =================
 const MAX_FAILED_LOGINS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 const LOCKOUT_RESET_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
-const loginAttempts = new Map<string, LockoutEntry>();
 
 function getLockoutKey(ip: string, username: string): string {
   return `${ip}|${username.toLowerCase().trim()}`;
+}
+
+function getLockoutRow(key: string): {
+  failures: number;
+  locked_until: number;
+  last_attempt_at: number;
+} | undefined {
+  return db
+    .prepare(
+      'SELECT failures, locked_until, last_attempt_at FROM login_lockouts WHERE lock_key = ?'
+    )
+    .get(key) as
+    | { failures: number; locked_until: number; last_attempt_at: number }
+    | undefined;
 }
 
 export function checkLoginLockout(
@@ -361,15 +414,15 @@ export function checkLoginLockout(
   username: string
 ): { locked: boolean; retryAfterSec: number } {
   const key = getLockoutKey(ip, username);
-  const entry = loginAttempts.get(key);
+  const now = Date.now();
+  const entry = getLockoutRow(key);
   if (!entry) return { locked: false, retryAfterSec: 0 };
 
-  const now = Date.now();
-  if (entry.lockedUntil > now) {
-    return { locked: true, retryAfterSec: Math.ceil((entry.lockedUntil - now) / 1000) };
+  if (entry.locked_until > now) {
+    return { locked: true, retryAfterSec: Math.ceil((entry.locked_until - now) / 1000) };
   }
-  if (now - entry.lastAttemptAt > LOCKOUT_RESET_WINDOW_MS) {
-    loginAttempts.delete(key);
+  if (now - entry.last_attempt_at > LOCKOUT_RESET_WINDOW_MS) {
+    db.prepare('DELETE FROM login_lockouts WHERE lock_key = ?').run(key);
   }
   return { locked: false, retryAfterSec: 0 };
 }
@@ -381,13 +434,27 @@ export function recordFailedLogin(ip: string, username: string): {
 } {
   const key = getLockoutKey(ip, username);
   const now = Date.now();
-  const prev = loginAttempts.get(key);
+
+  // Opportunistically prune stale lockout rows
+  db.prepare('DELETE FROM login_lockouts WHERE last_attempt_at < ? AND locked_until < ?').run(
+    now - LOCKOUT_RESET_WINDOW_MS,
+    now
+  );
+
+  const prev = getLockoutRow(key);
   const failures =
-    prev && now - prev.lastAttemptAt <= LOCKOUT_RESET_WINDOW_MS ? prev.failures + 1 : 1;
+    prev && now - prev.last_attempt_at <= LOCKOUT_RESET_WINDOW_MS ? prev.failures + 1 : 1;
 
   if (failures >= MAX_FAILED_LOGINS) {
     const lockedUntil = now + LOCKOUT_DURATION_MS;
-    loginAttempts.set(key, { failures, lockedUntil, lastAttemptAt: now });
+    db.prepare(
+      `INSERT INTO login_lockouts (lock_key, failures, locked_until, last_attempt_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(lock_key) DO UPDATE SET
+         failures = excluded.failures,
+         locked_until = excluded.locked_until,
+         last_attempt_at = excluded.last_attempt_at`
+    ).run(key, failures, lockedUntil, now);
     return {
       locked: true,
       retryAfterSec: Math.ceil(LOCKOUT_DURATION_MS / 1000),
@@ -395,7 +462,14 @@ export function recordFailedLogin(ip: string, username: string): {
     };
   }
 
-  loginAttempts.set(key, { failures, lockedUntil: 0, lastAttemptAt: now });
+  db.prepare(
+    `INSERT INTO login_lockouts (lock_key, failures, locked_until, last_attempt_at)
+     VALUES (?, ?, 0, ?)
+     ON CONFLICT(lock_key) DO UPDATE SET
+       failures = excluded.failures,
+       locked_until = 0,
+       last_attempt_at = excluded.last_attempt_at`
+  ).run(key, failures, now);
   return {
     locked: false,
     retryAfterSec: 0,
@@ -404,9 +478,9 @@ export function recordFailedLogin(ip: string, username: string): {
 }
 
 export function clearFailedLogins(ip: string, username: string): void {
-  loginAttempts.delete(getLockoutKey(ip, username));
+  db.prepare('DELETE FROM login_lockouts WHERE lock_key = ?').run(getLockoutKey(ip, username));
 }
 
 export function resetAllLoginLockouts(): void {
-  loginAttempts.clear();
+  db.prepare('DELETE FROM login_lockouts').run();
 }

@@ -77,7 +77,7 @@ describe('CetakStudio utilities & security suite', () => {
 
   it('applies SQLite migrations idempotently and produces valid backups', async () => {
     const { backupDatabase, getSchemaVersion, runMigrations } = await import('../server/db');
-    assert.ok(getSchemaVersion() >= 3);
+    assert.ok(getSchemaVersion() >= 4);
     const secondRun = runMigrations();
     assert.equal(secondRun.applied.length, 0);
 
@@ -89,13 +89,19 @@ describe('CetakStudio utilities & security suite', () => {
     assert.ok(backup.sizeBytes > 0);
   });
 
-  it('sets hardened security headers without blocking embedded preview iframes', async () => {
+  it('sets hardened security headers including CSP frame-ancestors', async () => {
     const res = await fetch(`${baseUrl}/api/health`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
-    assert.ok(res.headers.get('content-security-policy')?.includes("default-src 'self'"));
+    const csp = res.headers.get('content-security-policy') || '';
+    assert.ok(csp.includes("default-src 'self'"));
+    assert.ok(csp.includes('frame-ancestors'));
     assert.equal(res.headers.get('x-powered-by'), null);
     assert.equal(res.headers.get('x-frame-options'), null);
+
+    const notFound = await fetch(`${baseUrl}/api/route-yang-tidak-ada`);
+    assert.equal(notFound.status, 404);
+    assert.ok((notFound.headers.get('content-type') || '').includes('application/json'));
   });
 
   it('blocks unauthenticated access to private studio endpoints', async () => {
@@ -119,6 +125,13 @@ describe('CetakStudio utilities & security suite', () => {
       body: JSON.stringify({ username: 'admin', displayName: 'Admin', password: '123' }),
     });
     assert.equal(weak.status, 400);
+
+    const common = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'CetakStudio' },
+      body: JSON.stringify({ username: 'admin', displayName: 'Admin', password: 'password123' }),
+    });
+    assert.equal(common.status, 400);
 
     const setup = await fetch(`${baseUrl}/api/auth/setup`, {
       method: 'POST',
@@ -174,6 +187,12 @@ describe('CetakStudio utilities & security suite', () => {
     assert.equal(lockedRes.status, 429);
     assert.ok(lockedRes.headers.get('retry-after'));
 
+    const { db } = await import('../server/db');
+    const lockRows = db
+      .prepare('SELECT COUNT(*) as total FROM login_lockouts WHERE locked_until > ?')
+      .get(Date.now()) as { total: number };
+    assert.ok(lockRows.total >= 1);
+
     resetAllLoginLockouts();
   });
 
@@ -195,7 +214,7 @@ describe('CetakStudio utilities & security suite', () => {
     const newRefresh = rotatedCookies.get('cs_refresh')!;
     assert.ok(newRefresh && newRefresh !== refreshCookie);
 
-    // Old refresh token is now invalid
+    // Old refresh token is now invalid AND triggers family revocation of rotated session
     const replayRes = await fetch(`${baseUrl}/api/auth/refresh`, {
       method: 'POST',
       headers: {
@@ -204,6 +223,15 @@ describe('CetakStudio utilities & security suite', () => {
       },
     });
     assert.equal(replayRes.status, 401);
+
+    const afterReplay = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        Cookie: `cs_refresh=${newRefresh}`,
+        'X-Requested-With': 'CetakStudio',
+      },
+    });
+    assert.equal(afterReplay.status, 401);
 
     const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
       method: 'POST',
@@ -282,6 +310,26 @@ describe('CetakStudio utilities & security suite', () => {
       certificates: Array<{ verifyCode: string }>;
     };
     seededVerifyCode = batchBody.certificates[0].verifyCode;
+    assert.match(seededVerifyCode, /^CS-\d{4}-[A-F0-9]{12}$/);
+
+    // Duplicate client-supplied verify code must return 409 and never overwrite existing certificate
+    const dupBatchRes = await fetch(`${baseUrl}/api/batches`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        projectName: 'Batch Penimpaan',
+        numberPattern: '999/DUP/2026',
+        exportFormat: 'pdf',
+        docSnapshot: { version: 1, spec: { category: 'sertifikat', widthMm: 297, heightMm: 210, presetName: 'A4', bleedMm: 3, orientation: 'landscape', backgroundColor: '#FAF8F4' }, elements: [] },
+        records: [
+          { nama: 'Penerima Palsu', nomor: '999/DUP/2026', kode: seededVerifyCode },
+        ],
+      }),
+    });
+    assert.equal(dupBatchRes.status, 409);
 
     // Empty and short queries rejected
     const emptyRes = await fetch(`${baseUrl}/api/portal/search`);
@@ -298,7 +346,7 @@ describe('CetakStudio utilities & security suite', () => {
     assert.equal('extraData' in rows[0], false);
     assert.equal('batchId' in rows[0], false);
 
-    // QR verification endpoint returns public fields without extraData
+    // QR verification endpoint returns original recipient unchanged without extraData
     const verifyRes = await fetch(`${baseUrl}/api/verify/${seededVerifyCode}`);
     assert.equal(verifyRes.status, 200);
     const verifyBody = (await verifyRes.json()) as {
@@ -306,6 +354,7 @@ describe('CetakStudio utilities & security suite', () => {
       certificate: Record<string, unknown>;
     };
     assert.equal(verifyBody.verified, true);
+    assert.equal(verifyBody.certificate.recipientName, 'Fathian Raffasaya');
     assert.equal('extraData' in verifyBody.certificate, false);
     assert.equal(JSON.stringify(verifyBody).includes('INTERNAL-ONLY-DATA'), false);
   });

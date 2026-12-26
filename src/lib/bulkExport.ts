@@ -82,6 +82,11 @@ export function sanitizeFilenamePart(str: string): string {
 export async function parseSpreadsheetFile(
   file: File
 ): Promise<{ headers: string[]; rows: BulkRow[] }> {
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Ukuran file spreadsheet maksimal 10 MB.');
+  }
+  const MAX_BULK_ROWS = 5000;
+  const MAX_BULK_COLS = 60;
   const ext = file.name.toLowerCase().split('.').pop();
   if (ext === 'csv' || ext === 'txt') {
     const text = await file.text();
@@ -90,8 +95,8 @@ export async function parseSpreadsheetFile(
       skipEmptyLines: true,
       transformHeader: (h) => h.trim(),
     });
-    const headers = parsed.meta.fields?.filter(Boolean) || [];
-    const rows = (parsed.data || []).map((rec) => {
+    const headers = (parsed.meta.fields?.filter(Boolean) || []).slice(0, MAX_BULK_COLS);
+    const rows = (parsed.data || []).slice(0, MAX_BULK_ROWS).map((rec) => {
       const row: BulkRow = { _id: makeRowId() };
       for (const h of headers) {
         row[h] = String(rec[h] ?? '').trim();
@@ -102,7 +107,7 @@ export async function parseSpreadsheetFile(
   }
 
   const buffer = await file.arrayBuffer();
-  const wb = XLSX.read(buffer, { type: 'array' });
+  const wb = XLSX.read(buffer, { type: 'array', sheetRows: MAX_BULK_ROWS + 1 });
   const sheetName = wb.SheetNames[0];
   if (!sheetName) return { headers: [], rows: [] };
   const sheet = wb.Sheets[sheetName];
@@ -110,8 +115,11 @@ export async function parseSpreadsheetFile(
     defval: '',
   });
   if (json.length === 0) return { headers: [], rows: [] };
-  const headers = Object.keys(json[0]).map((h) => h.trim()).filter(Boolean);
-  const rows: BulkRow[] = json.map((item) => {
+  const headers = Object.keys(json[0])
+    .map((h) => h.trim())
+    .filter(Boolean)
+    .slice(0, MAX_BULK_COLS);
+  const rows: BulkRow[] = json.slice(0, MAX_BULK_ROWS).map((item) => {
     const row: BulkRow = { _id: makeRowId() };
     for (const h of headers) {
       row[h] = String(item[h] ?? '').trim();
